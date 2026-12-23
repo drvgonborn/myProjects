@@ -3,21 +3,27 @@ using UnityEngine;
 namespace Skaters
 {
     /// <summary>
-    /// Собирает ввод с клавиатуры (ПК) и свайпов (телефон) в одни и те же действия.
+    /// Собирает ввод с клавиатуры (ПК) и пальца (телефон) в одни и те же действия.
     /// Вызывается один раз за кадр из GameManager, до обновления скейтера.
     ///
-    /// ПК:      A/D или стрелки — полоса, Пробел/W/стрелка вверх — прыжок,
-    ///          в воздухе J — кикфлип, K — грэб, L — 360.
-    /// Телефон: свайп влево/вправо — полоса, свайп вверх или тап — прыжок,
-    ///          в воздухе тап — кикфлип, свайп вниз — грэб, свайп вверх — 360.
+    /// ПК:      A/D или ←/→ (удерживать) — руль влево-вправо, Пробел/W/↑ — прыжок,
+    ///          S/↓/Ctrl (удерживать) — присесть, в воздухе J — кикфлип, K — грэб, L — 360.
+    /// Телефон: вести пальцем влево-вправо — руль, тап или свайп вверх — прыжок,
+    ///          свайп вниз — присесть, в воздухе тап — кикфлип, свайп вниз — грэб, свайп вверх — 360.
     /// </summary>
     public class GameInput
     {
-        private const float SwipeThresholdInches = 0.25f;
+        private const float SwipeThresholdInches = 0.3f;
         private const float TapMaxSeconds = 0.25f;
+        private const float TapMaxMoveInches = 0.15f;
 
-        public bool Left { get; private set; }
-        public bool Right { get; private set; }
+        /// <summary>Руль с клавиатуры: от -1 (влево) до 1 (вправо).</summary>
+        public float Steer { get; private set; }
+        /// <summary>Сдвиг пальца по горизонтали за кадр, в долях ширины экрана.</summary>
+        public float TouchSteer { get; private set; }
+        public bool CrouchHeld { get; private set; }
+        /// <summary>Свайп вниз: присесть ненадолго (на земле) или грэб (в воздухе).</summary>
+        public bool SwipeDown { get; private set; }
         public bool Jump { get; private set; }
         public bool Kickflip { get; private set; }
         public bool Grab { get; private set; }
@@ -25,12 +31,15 @@ namespace Skaters
         public bool AnyPress { get; private set; }
 
         private Vector2 touchStart;
+        private Vector2 touchLast;
         private float touchStartTime;
-        private bool touchConsumed;
+        private float touchMaxMove;
+        private bool swipeDone;
 
         public void Poll()
         {
-            Left = Right = Jump = Kickflip = Grab = Spin = false;
+            Steer = TouchSteer = 0f;
+            CrouchHeld = SwipeDown = Jump = Kickflip = Grab = Spin = false;
             AnyPress = false;
 
             ReadKeyboard();
@@ -47,11 +56,13 @@ namespace Skaters
             if (kb == null) return;
 
             if (kb.anyKey.wasPressedThisFrame) AnyPress = true;
-            Left = kb.aKey.wasPressedThisFrame || kb.leftArrowKey.wasPressedThisFrame;
-            Right = kb.dKey.wasPressedThisFrame || kb.rightArrowKey.wasPressedThisFrame;
+            float left = kb.aKey.isPressed || kb.leftArrowKey.isPressed ? 1f : 0f;
+            float right = kb.dKey.isPressed || kb.rightArrowKey.isPressed ? 1f : 0f;
+            Steer = right - left;
+            CrouchHeld = kb.sKey.isPressed || kb.downArrowKey.isPressed || kb.leftCtrlKey.isPressed;
             Jump = kb.spaceKey.wasPressedThisFrame || kb.wKey.wasPressedThisFrame || kb.upArrowKey.wasPressedThisFrame;
             Kickflip = kb.jKey.wasPressedThisFrame;
-            Grab = kb.kKey.wasPressedThisFrame || kb.sKey.wasPressedThisFrame || kb.downArrowKey.wasPressedThisFrame;
+            Grab = kb.kKey.wasPressedThisFrame;
             Spin = kb.lKey.wasPressedThisFrame;
         }
 
@@ -71,11 +82,13 @@ namespace Skaters
         private void ReadKeyboard()
         {
             AnyPress = Input.anyKeyDown;
-            Left = Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow);
-            Right = Input.GetKeyDown(KeyCode.D) || Input.GetKeyDown(KeyCode.RightArrow);
+            float left = Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow) ? 1f : 0f;
+            float right = Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow) ? 1f : 0f;
+            Steer = right - left;
+            CrouchHeld = Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.LeftControl);
             Jump = Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.W) || Input.GetKeyDown(KeyCode.UpArrow);
             Kickflip = Input.GetKeyDown(KeyCode.J);
-            Grab = Input.GetKeyDown(KeyCode.K) || Input.GetKeyDown(KeyCode.S) || Input.GetKeyDown(KeyCode.DownArrow);
+            Grab = Input.GetKeyDown(KeyCode.K);
             Spin = Input.GetKeyDown(KeyCode.L);
         }
 
@@ -89,52 +102,60 @@ namespace Skaters
                 case TouchPhase.Began: OnTouchBegan(touch.position); break;
                 case TouchPhase.Moved:
                 case TouchPhase.Stationary: OnTouchMoved(touch.position); break;
-                case TouchPhase.Ended: OnTouchEnded(); break;
-                case TouchPhase.Canceled: touchConsumed = true; break;
+                case TouchPhase.Ended:
+                case TouchPhase.Canceled: OnTouchEnded(); break;
             }
         }
 #endif
 
+        private static float Dpi => Screen.dpi > 0 ? Screen.dpi : 160f;
+
         private void OnTouchBegan(Vector2 position)
         {
-            touchStart = position;
+            touchStart = touchLast = position;
             touchStartTime = Time.unscaledTime;
-            touchConsumed = false;
+            touchMaxMove = 0f;
+            swipeDone = false;
             AnyPress = true;
         }
 
         private void OnTouchMoved(Vector2 position)
         {
-            if (touchConsumed) return;
+            // Горизонталь — непрерывный руль: скейтер следует за пальцем.
+            TouchSteer = (position.x - touchLast.x) / Mathf.Max(1, Screen.width);
+            touchLast = position;
 
-            float dpi = Screen.dpi > 0 ? Screen.dpi : 160f;
             Vector2 delta = position - touchStart;
-            if (delta.magnitude < SwipeThresholdInches * dpi) return;
+            touchMaxMove = Mathf.Max(touchMaxMove, delta.magnitude);
 
-            touchConsumed = true;
-            if (Mathf.Abs(delta.x) > Mathf.Abs(delta.y))
+            // Вертикальный свайп — одно действие за касание.
+            if (swipeDone || Mathf.Abs(delta.y) < SwipeThresholdInches * Dpi || Mathf.Abs(delta.y) < Mathf.Abs(delta.x))
             {
-                if (delta.x < 0) Left = true; else Right = true;
+                return;
             }
-            else if (delta.y > 0)
+
+            swipeDone = true;
+            if (delta.y > 0)
             {
                 Jump = true;
                 Spin = true;
             }
             else
             {
+                SwipeDown = true;
                 Grab = true;
             }
         }
 
         private void OnTouchEnded()
         {
-            if (!touchConsumed && Time.unscaledTime - touchStartTime <= TapMaxSeconds)
+            bool shortPress = Time.unscaledTime - touchStartTime <= TapMaxSeconds;
+            if (!swipeDone && shortPress && touchMaxMove <= TapMaxMoveInches * Dpi)
             {
                 Jump = true;
                 Kickflip = true;
             }
-            touchConsumed = true;
+            swipeDone = true;
         }
     }
 }

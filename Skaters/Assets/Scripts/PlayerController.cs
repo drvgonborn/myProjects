@@ -4,7 +4,8 @@ using UnityEngine;
 namespace Skaters
 {
     /// <summary>
-    /// Скейтер: едет вперёд, переключает полосы, прыгает и делает трюки в воздухе.
+    /// Скейтер: едет вперёд, свободно рулит влево-вправо, прыгает, приседает и делает трюки в воздухе.
+    /// На барьеры и блоки можно запрыгнуть и ехать по ним; врезаться в них спереди или сбоку — падение.
     /// Трюк нужно закончить до приземления, иначе скейтер падает.
     /// Очки за трюки начисляются при чистом приземлении, за несколько трюков в одном прыжке — с множителем.
     /// </summary>
@@ -15,16 +16,31 @@ namespace Skaters
         public float MaxSpeed = 30f;
         public float Acceleration = 0.25f;
 
-        [Header("Движение")]
-        public float LaneChangeSpeed = 14f;
+        [Header("Руль")]
+        public float SideSpeed = 9f;
+        public float SideAcceleration = 40f;
+        /// <summary>Сколько метров вбок даёт проведение пальцем по всей ширине экрана.</summary>
+        public float TouchSteerMetersPerScreen = 12f;
+
+        [Header("Прыжок")]
         public float JumpVelocity = 10f;
         public float RampJumpVelocity = 14f;
         public float Gravity = -25f;
 
-        private static readonly Vector3 HalfExtents = new Vector3(0.4f, 0.8f, 0.6f);
+        [Header("Приседание")]
+        public float StandHeight = 1.8f;
+        public float CrouchHeight = 1.1f;
+        /// <summary>Сколько держится присед после свайпа вниз на телефоне.</summary>
+        public float SwipeCrouchSeconds = 0.9f;
+
+        private const float HalfWidth = 0.4f;
+        private const float HalfDepth = 0.6f;
+        private const float StepTolerance = 0.15f;
+        private const float MaxSubstep = 0.2f;
 
         public float Speed { get; private set; }
         public bool Grounded { get; private set; } = true;
+        public bool Crouching { get; private set; }
         public bool Crashed { get; private set; }
 
         /// <summary>Вызывается при чистом приземлении с трюками: подпись и очки.</summary>
@@ -32,8 +48,9 @@ namespace Skaters
         /// <summary>Вызывается при падении: причина.</summary>
         public System.Action<string> Crash;
 
-        private int lane = 1;
+        private float sideVelocity;
         private float verticalVelocity;
+        private float swipeCrouchUntil;
 
         private Transform visual;
         private Transform board;
@@ -42,6 +59,9 @@ namespace Skaters
         private Trick currentTrick;
         private float trickTime;
         private readonly List<Trick> jumpTricks = new List<Trick>();
+
+        private float Height => Crouching ? CrouchHeight : StandHeight;
+        private static float MaxX => TrackGenerator.RoadHalfWidth - 0.75f;
 
         private void Awake()
         {
@@ -83,12 +103,19 @@ namespace Skaters
 
             Speed = Mathf.Min(MaxSpeed, Speed + Acceleration * dt);
 
-            if (input.Left) lane = Mathf.Max(0, lane - 1);
-            if (input.Right) lane = Mathf.Min(TrackGenerator.LaneCount - 1, lane + 1);
+            // Приседание: удержание клавиши на ПК или свайп вниз на телефоне.
+            if (Grounded && input.SwipeDown) swipeCrouchUntil = Time.time + SwipeCrouchSeconds;
+            bool wantCrouch = input.CrouchHeld || Time.time < swipeCrouchUntil;
+            bool wasCrouching = Crouching;
+            Crouching = Grounded && wantCrouch;
 
             if (Grounded)
             {
-                if (input.Jump) Launch(JumpVelocity);
+                if (input.Jump)
+                {
+                    Crouching = false;
+                    Launch(JumpVelocity);
+                }
             }
             else if (currentTrick == null)
             {
@@ -97,17 +124,67 @@ namespace Skaters
                 else if (input.Spin) StartTrick(Trick.Spin360);
             }
 
+            // Встать из приседа под перекладиной нельзя — остаёмся присевшими.
+            if (wasCrouching && !Crouching && Grounded && HitsSolid(transform.position, StandHeight))
+            {
+                Crouching = true;
+            }
+
+            // Руль: клавиши дают плавную скорость вбок, палец двигает напрямую.
+            float targetSide = input.Steer * SideSpeed;
+            sideVelocity = Mathf.MoveTowards(sideVelocity, targetSide, SideAcceleration * dt);
+            float sideMove = sideVelocity * dt + input.TouchSteer * TouchSteerMetersPerScreen;
+
+            // Двигаемся маленькими шагами, чтобы на большой скорости не проскочить тонкую перекладину.
+            float forwardMove = Speed * dt;
+            int steps = Mathf.Max(1, Mathf.CeilToInt(Mathf.Max(forwardMove, Mathf.Abs(sideMove)) / MaxSubstep));
+            float stepDt = dt / steps;
+
+            for (int i = 0; i < steps && !Crashed; i++)
+            {
+                Step(forwardMove / steps, sideMove / steps, stepDt);
+            }
+
+            if (!Crashed)
+            {
+                UpdateTrick(dt);
+                UpdatePose();
+            }
+        }
+
+        private void Step(float forward, float side, float dt)
+        {
             Vector3 pos = transform.position;
-            pos.z += Speed * dt;
-            pos.x = Mathf.MoveTowards(pos.x, TrackGenerator.LaneToX(lane), LaneChangeSpeed * dt);
+            pos.z += forward;
+            pos.x = Mathf.Clamp(pos.x + side, -MaxX, MaxX);
+            if (Mathf.Abs(pos.x) >= MaxX) sideVelocity = 0f;
+
+            float previousY = pos.y;
+            float support = SupportHeight(pos, previousY);
+
+            if (Grounded)
+            {
+                // Съехали с края барьера — начинаем падать.
+                if (support < pos.y - 0.01f)
+                {
+                    Grounded = false;
+                    Crouching = false;
+                    verticalVelocity = 0f;
+                    jumpTricks.Clear();
+                }
+                else
+                {
+                    pos.y = support;
+                }
+            }
 
             if (!Grounded)
             {
                 verticalVelocity += Gravity * dt;
                 pos.y += verticalVelocity * dt;
-                if (pos.y <= 0f)
+                if (verticalVelocity <= 0f && pos.y <= support)
                 {
-                    pos.y = 0f;
+                    pos.y = support;
                     transform.position = pos;
                     Land();
                     if (Crashed) return;
@@ -115,9 +192,55 @@ namespace Skaters
             }
 
             transform.position = pos;
+            CheckObstacles(pos);
+        }
 
-            UpdateTrick(dt);
-            CheckObstacles();
+        /// <summary>
+        /// Высота поверхности под скейтером: земля или крыша препятствия,
+        /// на которую можно встать (она не выше ступни, чем на StepTolerance).
+        /// </summary>
+        private static float SupportHeight(Vector3 pos, float feetY)
+        {
+            float support = 0f;
+            foreach (Obstacle obstacle in Obstacle.All)
+            {
+                if (obstacle == null || obstacle.IsRamp) continue;
+
+                foreach (Bounds box in obstacle.WorldBoxes())
+                {
+                    bool overlapsXZ = Mathf.Abs(box.center.x - pos.x) < box.extents.x + HalfWidth &&
+                                      Mathf.Abs(box.center.z - pos.z) < box.extents.z + HalfDepth;
+                    float top = box.max.y;
+                    if (overlapsXZ && top <= feetY + StepTolerance && top > support)
+                    {
+                        support = top;
+                    }
+                }
+            }
+
+            return support;
+        }
+
+        private static Bounds PlayerBox(Vector3 pos, float height)
+        {
+            const float footClearance = 0.05f;
+            float bottom = pos.y + footClearance;
+            return new Bounds(new Vector3(pos.x, bottom + (height - footClearance) / 2f, pos.z),
+                new Vector3(HalfWidth * 2f, height - footClearance, HalfDepth * 2f));
+        }
+
+        private static bool HitsSolid(Vector3 pos, float height)
+        {
+            Bounds playerBox = PlayerBox(pos, height);
+            foreach (Obstacle obstacle in Obstacle.All)
+            {
+                if (obstacle == null || obstacle.IsRamp) continue;
+                foreach (Bounds box in obstacle.WorldBoxes())
+                {
+                    if (playerBox.Intersects(box)) return true;
+                }
+            }
+            return false;
         }
 
         private void Launch(float velocity)
@@ -155,7 +278,6 @@ namespace Skaters
             }
 
             jumpTricks.Clear();
-            ResetPose();
         }
 
         private void StartTrick(Trick trick)
@@ -172,45 +294,61 @@ namespace Skaters
             }
 
             trickTime += dt;
-            float t = Mathf.Clamp01(trickTime / currentTrick.Duration);
-            currentTrick.Apply(t, visual, board, body);
-
-            if (t >= 1f)
+            if (trickTime >= currentTrick.Duration)
             {
                 jumpTricks.Add(currentTrick);
                 currentTrick = null;
-                ResetPose();
             }
         }
 
-        private void ResetPose()
+        private void UpdatePose()
         {
             visual.localRotation = Quaternion.identity;
             board.localRotation = Quaternion.identity;
             body.localScale = Vector3.one;
-            body.localPosition = Vector3.zero;
+
+            if (currentTrick != null)
+            {
+                currentTrick.Apply(Mathf.Clamp01(trickTime / currentTrick.Duration), visual, board, body);
+            }
+            else if (Crouching)
+            {
+                body.localScale = new Vector3(1.1f, 0.55f, 1.1f);
+            }
         }
 
-        private void CheckObstacles()
+        private void CheckObstacles(Vector3 pos)
         {
-            var playerBounds = new Bounds(transform.position + new Vector3(0f, HalfExtents.y, 0f), HalfExtents * 2f);
+            Bounds playerBox = PlayerBox(pos, Height);
 
             // Копия списка: при падении трасса может удалять объекты.
             foreach (Obstacle obstacle in Obstacle.All.ToArray())
             {
-                if (obstacle == null || !playerBounds.Intersects(obstacle.WorldBounds))
-                {
-                    continue;
-                }
+                if (obstacle == null) continue;
 
-                if (obstacle.Kind == ObstacleKind.Ramp)
+                foreach (Bounds box in obstacle.WorldBoxes())
                 {
-                    if (Grounded) Launch(RampJumpVelocity);
-                    continue;
-                }
+                    if (!playerBox.Intersects(box)) continue;
 
-                Fall(obstacle.Kind == ObstacleKind.High ? "Врезался в блок" : "Зацепился за барьер");
-                return;
+                    if (obstacle.IsRamp)
+                    {
+                        if (Grounded && pos.y < 0.01f) Launch(RampJumpVelocity);
+                        break;
+                    }
+
+                    Fall(CrashReason(obstacle.Kind));
+                    return;
+                }
+            }
+        }
+
+        private static string CrashReason(ObstacleKind kind)
+        {
+            switch (kind)
+            {
+                case ObstacleKind.High: return "Врезался в блок";
+                case ObstacleKind.Low: return "Зацепился за барьер";
+                default: return "Не пригнулся под перекладиной";
             }
         }
 
