@@ -10,6 +10,7 @@ namespace Skaters
     {
         public const int LaneCount = 3;
         public const float LaneWidth = 2.5f;
+        public static float RoadHalfWidth => (LaneCount * LaneWidth + 1f) / 2f;
 
         public Transform Player;
         public float SegmentLength = 20f;
@@ -85,8 +86,8 @@ namespace Skaters
 
             if (nextIndex >= SafeSegments)
             {
-                SpawnObstacleRow(segment.transform, SegmentLength * 0.25f);
-                SpawnObstacleRow(segment.transform, SegmentLength * 0.75f);
+                SpawnObstacleRow(segment.transform, SegmentLength * 0.25f, roadWidth);
+                SpawnObstacleRow(segment.transform, SegmentLength * 0.75f, roadWidth);
             }
 
             segments.Enqueue(segment);
@@ -107,18 +108,26 @@ namespace Skaters
 
         /// <summary>
         /// Ряд препятствий поперёк трассы. Хотя бы одна полоса всегда остаётся без высокого блока.
+        /// Иногда вместо ряда ставится перекладина во всю ширину: под ней нужно присесть.
         /// </summary>
-        private static void SpawnObstacleRow(Transform segment, float z)
+        private static void SpawnObstacleRow(Transform segment, float z, float roadWidth)
         {
+            if (Random.value < 0.12f)
+            {
+                Obstacle.Spawn(ObstacleKind.WideBar, segment, new Vector3(0f, 0f, z), roadWidth);
+                return;
+            }
+
             var kinds = new ObstacleKind?[LaneCount];
             int highCount = 0;
 
             for (int lane = 0; lane < LaneCount; lane++)
             {
                 float roll = Random.value;
-                if (roll < 0.45f) kinds[lane] = null;
-                else if (roll < 0.70f) kinds[lane] = ObstacleKind.Low;
-                else if (roll < 0.88f) { kinds[lane] = ObstacleKind.High; highCount++; }
+                if (roll < 0.42f) kinds[lane] = null;
+                else if (roll < 0.64f) kinds[lane] = ObstacleKind.Low;
+                else if (roll < 0.78f) { kinds[lane] = ObstacleKind.High; highCount++; }
+                else if (roll < 0.88f) kinds[lane] = ObstacleKind.Bar;
                 else kinds[lane] = ObstacleKind.Ramp;
             }
 
@@ -131,7 +140,7 @@ namespace Skaters
             {
                 if (kinds[lane].HasValue)
                 {
-                    Obstacle.Spawn(kinds[lane].Value, segment, new Vector3(LaneToX(lane), 0f, z));
+                    Obstacle.Spawn(kinds[lane].Value, segment, new Vector3(LaneToX(lane), 0f, z), roadWidth);
                 }
             }
         }
