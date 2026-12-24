@@ -8,7 +8,7 @@ namespace Skaters
     public class CameraFollow : MonoBehaviour
     {
         public Transform Target;
-        public Vector3 Offset = new Vector3(0f, 4.5f, -7.5f);
+        public Vector3 Offset = new Vector3(0f, 5.5f, -9f);
         public Vector3 LookAhead = new Vector3(0f, 1f, 6f);
         public float SideSmoothing = 8f;
         public float HeightSmoothing = 4f;
@@ -29,7 +29,7 @@ namespace Skaters
             current.z = desired.z;
 
             transform.position = current;
-            transform.LookAt(new Vector3(current.x, Target.position.y * 0.5f, Target.position.z) + LookAhead);
+            transform.LookAt(new Vector3(current.x, Target.position.y, Target.position.z) + LookAhead);
         }
 
         public void SnapToTarget()

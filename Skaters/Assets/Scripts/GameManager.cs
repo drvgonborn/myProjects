@@ -35,6 +35,15 @@ namespace Skaters
         private string trickMessage = "";
         private float trickMessageUntil;
 
+        private const float LocationBannerSeconds = 2.5f;
+        private const float EnvironmentBlendSpeed = 1.2f;
+
+        private Camera cam;
+        private Light sun;
+        private int locationIndex = -1;
+        private string locationName = "";
+        private float locationBannerUntil;
+
         private GUIStyle bigStyle;
         private GUIStyle smallStyle;
 
@@ -48,7 +57,7 @@ namespace Skaters
 
         private void SetUpEnvironment()
         {
-            Camera cam = Camera.main;
+            cam = Camera.main;
             if (cam == null)
             {
                 var camGo = new GameObject("Main Camera") { tag = "MainCamera" };
@@ -57,25 +66,22 @@ namespace Skaters
             }
 
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.55f, 0.78f, 0.95f);
-            cam.farClipPlane = 200f;
+            cam.farClipPlane = 320f;
             cameraFollow = cam.GetComponent<CameraFollow>();
             if (cameraFollow == null) cameraFollow = cam.gameObject.AddComponent<CameraFollow>();
 
-            if (FindFirstObjectByType<Light>() == null)
+            sun = FindFirstObjectByType<Light>();
+            if (sun == null)
             {
-                var sun = new GameObject("Sun").AddComponent<Light>();
+                sun = new GameObject("Sun").AddComponent<Light>();
                 sun.type = LightType.Directional;
-                sun.intensity = 1.1f;
                 sun.shadows = LightShadows.Soft;
                 sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
             }
 
             RenderSettings.fog = true;
-            RenderSettings.fogColor = cam.backgroundColor;
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogStartDistance = 60f;
-            RenderSettings.fogEndDistance = 150f;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
         }
 
         private void StartRun()
@@ -93,6 +99,9 @@ namespace Skaters
 
             cameraFollow.Target = player.transform;
             cameraFollow.SnapToTarget();
+
+            locationIndex = -1;
+            UpdateEnvironment(true);
 
             distance = 0f;
             trickScore = 0;
@@ -114,12 +123,41 @@ namespace Skaters
                 case GameState.Playing:
                     player.Tick(input, Time.deltaTime);
                     distance = player.transform.position.z;
+                    UpdateEnvironment(false);
                     break;
 
                 case GameState.GameOver:
                     if (input.AnyPress && Time.time - gameOverTime > RestartDelay) StartRun();
                     break;
             }
+        }
+
+        /// <summary>
+        /// Плавно меняет небо, туман и свет под текущую локацию и показывает её название при входе.
+        /// </summary>
+        private void UpdateEnvironment(bool instant)
+        {
+            if (track == null || player == null) return;
+
+            float z = player.transform.position.z;
+            int index = track.LocationIndexAt(z);
+            LocationPreset location = track.LocationAt(z);
+
+            if (index != locationIndex)
+            {
+                locationIndex = index;
+                locationName = location.DisplayName;
+                locationBannerUntil = Time.time + LocationBannerSeconds;
+            }
+
+            float k = instant ? 1f : 1f - Mathf.Exp(-EnvironmentBlendSpeed * Time.deltaTime);
+            cam.backgroundColor = Color.Lerp(cam.backgroundColor, location.SkyColor, k);
+            RenderSettings.fogColor = cam.backgroundColor;
+            RenderSettings.fogStartDistance = Mathf.Lerp(RenderSettings.fogStartDistance, location.FogStart, k);
+            RenderSettings.fogEndDistance = Mathf.Lerp(RenderSettings.fogEndDistance, location.FogEnd, k);
+            RenderSettings.ambientLight = Color.Lerp(RenderSettings.ambientLight, location.SkyColor * 0.6f, k);
+            sun.color = Color.Lerp(sun.color, location.SunColor, k);
+            sun.intensity = Mathf.Lerp(sun.intensity, location.SunIntensity, k);
         }
 
         private void OnTricksLanded(string label, int points)
@@ -161,6 +199,8 @@ namespace Skaters
             GUI.Label(new Rect(pad, pad, Screen.width, unit * 1.5f), "Очки: " + Score, smallStyle);
             smallStyle.alignment = TextAnchor.UpperRight;
             GUI.Label(new Rect(0f, pad, Screen.width - pad, unit * 1.5f), "Рекорд: " + highScore, smallStyle);
+            smallStyle.alignment = TextAnchor.UpperLeft;
+            GUI.Label(new Rect(pad, pad + unit * 1.4f, Screen.width, unit * 1.5f), locationName, smallStyle);
 
             var center = new Rect(0f, Screen.height * 0.2f, Screen.width, Screen.height * 0.3f);
             var below = new Rect(pad, Screen.height * 0.5f, Screen.width - pad * 2f, Screen.height * 0.45f);
@@ -179,6 +219,10 @@ namespace Skaters
                     break;
 
                 case GameState.Playing:
+                    if (Time.time < locationBannerUntil)
+                    {
+                        GUI.Label(new Rect(0f, Screen.height * 0.08f, Screen.width, unit * 3f), locationName, bigStyle);
+                    }
                     if (Time.time < trickMessageUntil)
                     {
                         GUI.Label(center, trickMessage, bigStyle);
