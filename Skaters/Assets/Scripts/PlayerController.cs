@@ -37,6 +37,7 @@ namespace Skaters
         private const float HalfDepth = 0.6f;
         private const float StepTolerance = 0.15f;
         private const float MaxSubstep = 0.2f;
+        private const float SnapDownDistance = 0.3f;
 
         public float Speed { get; private set; }
         public bool Grounded { get; private set; } = true;
@@ -164,8 +165,8 @@ namespace Skaters
 
             if (Grounded)
             {
-                // Съехали с края барьера — начинаем падать.
-                if (support < pos.y - 0.01f)
+                // Небольшой спуск (склон) — прилипаем к дороге; обрыв или край платформы — улетаем.
+                if (support < pos.y - SnapDownDistance)
                 {
                     Grounded = false;
                     Crouching = false;
@@ -196,12 +197,19 @@ namespace Skaters
         }
 
         /// <summary>
-        /// Высота поверхности под скейтером: земля или крыша препятствия,
-        /// на которую можно встать (она не выше ступни, чем на StepTolerance).
+        /// Высота поверхности под скейтером: дорога (с подъёмами и спусками), крыша препятствия
+        /// или заезд на платформу. Крыши и заезды учитываются, только если они не выше ступни
+        /// больше чем на StepTolerance — иначе это стена, в которую можно врезаться.
         /// </summary>
         private static float SupportHeight(Vector3 pos, float feetY)
         {
             float support = 0f;
+            TrackGenerator track = TrackGenerator.Current;
+            if (track != null)
+            {
+                support = Mathf.Max(track.GroundHeight(pos.z - HalfDepth), track.GroundHeight(pos.z + HalfDepth));
+            }
+
             foreach (Obstacle obstacle in Obstacle.All)
             {
                 if (obstacle == null || obstacle.IsRamp) continue;
@@ -214,6 +222,22 @@ namespace Skaters
                     if (overlapsXZ && top <= feetY + StepTolerance && top > support)
                     {
                         support = top;
+                    }
+                }
+
+                foreach (Bounds slope in obstacle.WorldSlopes())
+                {
+                    // Высоту заезда берём под передним краем доски, чтобы плавно въехать на площадку.
+                    float front = pos.z + HalfDepth;
+                    bool overlaps = Mathf.Abs(slope.center.x - pos.x) < slope.extents.x + HalfWidth * 0.5f &&
+                                    front > slope.min.z && pos.z - HalfDepth < slope.max.z;
+                    if (!overlaps) continue;
+
+                    float t = Mathf.Clamp01((front - slope.min.z) / slope.size.z);
+                    float h = slope.min.y + slope.size.y * t;
+                    if (h <= feetY + StepTolerance && h > support)
+                    {
+                        support = h;
                     }
                 }
             }
@@ -332,7 +356,7 @@ namespace Skaters
 
                     if (obstacle.IsRamp)
                     {
-                        if (Grounded && pos.y < 0.01f) Launch(RampJumpVelocity);
+                        if (Grounded && pos.y < box.min.y + 0.05f) Launch(RampJumpVelocity);
                         break;
                     }
 
@@ -348,6 +372,7 @@ namespace Skaters
             {
                 case ObstacleKind.High: return "Врезался в блок";
                 case ObstacleKind.Low: return "Зацепился за барьер";
+                case ObstacleKind.Platform: return "Врезался в платформу";
                 default: return "Не пригнулся под перекладиной";
             }
         }

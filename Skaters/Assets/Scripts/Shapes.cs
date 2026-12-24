@@ -19,5 +19,34 @@ namespace Skaters
             go.GetComponent<Renderer>().material.color = color;
             return go;
         }
+
+        /// <summary>Фигура, которая светится своим цветом (для неоновых локаций).</summary>
+        public static GameObject CreateGlowing(PrimitiveType type, string name, Transform parent,
+            Vector3 localPosition, Vector3 localScale, Color color)
+        {
+            GameObject go = Create(type, name, parent, localPosition, localScale, color);
+            Material material = go.GetComponent<Renderer>().material;
+            material.EnableKeyword("_EMISSION");
+            material.SetColor("_EmissionColor", color * 2f);
+            return go;
+        }
+
+        /// <summary>
+        /// Наклонная плита вдоль оси Z: верхняя грань идёт от высоты y0 (в начале) до y1 (в конце),
+        /// толщина уходит вниз.
+        /// </summary>
+        public static GameObject CreateSlope(string name, Transform parent, float x, float width, float zStart, float length,
+            float y0, float y1, float thickness, Color color)
+        {
+            float rise = y1 - y0;
+            float slopeLength = Mathf.Sqrt(length * length + rise * rise);
+            float angle = Mathf.Atan2(rise, length) * Mathf.Rad2Deg;
+            Vector3 normal = Quaternion.Euler(-angle, 0f, 0f) * Vector3.up;
+            Vector3 center = new Vector3(x, (y0 + y1) / 2f, zStart + length / 2f) - normal * (thickness / 2f);
+
+            GameObject go = Create(PrimitiveType.Cube, name, parent, center, new Vector3(width, thickness, slopeLength), color);
+            go.transform.localRotation = Quaternion.Euler(-angle, 0f, 0f);
+            return go;
+        }
     }
 }

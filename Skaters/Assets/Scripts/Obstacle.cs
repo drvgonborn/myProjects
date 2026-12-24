@@ -15,6 +15,8 @@ namespace Skaters
         Bar,
         /// <summary>Перекладина над всей трассой — присесть или перепрыгнуть.</summary>
         WideBar,
+        /// <summary>Верхняя платформа с пологим заездом: заехать наверх и спрыгнуть с края.</summary>
+        Platform,
     }
 
     /// <summary>
@@ -34,6 +36,17 @@ namespace Skaters
         public bool IsRamp => Kind == ObstacleKind.Ramp;
 
         private readonly List<Bounds> localBoxes = new List<Bounds>();
+        /// <summary>Пологие заезды: высота растёт от 0 в начале (min.z) до size.y в конце (max.z).</summary>
+        private readonly List<Bounds> localSlopes = new List<Bounds>();
+
+        public IEnumerable<Bounds> WorldSlopes()
+        {
+            Vector3 origin = transform.position;
+            foreach (Bounds slope in localSlopes)
+            {
+                yield return new Bounds(origin + slope.center, slope.size);
+            }
+        }
 
         public IEnumerable<Bounds> WorldBoxes()
         {
@@ -86,6 +99,30 @@ namespace Skaters
                     break;
             }
 
+            return obstacle;
+        }
+
+        /// <summary>
+        /// Верхняя платформа: пологий заезд длиной wedgeLength и площадка длиной topLength на высоте height.
+        /// localPosition — середина полосы в начале заезда.
+        /// </summary>
+        public static Obstacle SpawnPlatform(Transform parent, Vector3 localPosition, float height, float wedgeLength, float topLength)
+        {
+            var root = new GameObject("Platform");
+            root.transform.SetParent(parent, false);
+            root.transform.localPosition = localPosition;
+
+            var obstacle = root.AddComponent<Obstacle>();
+            obstacle.Kind = ObstacleKind.Platform;
+
+            const float width = 2.2f;
+            var wedgeColor = new Color(0.3f, 0.8f, 0.45f);
+            var topColor = new Color(0.55f, 0.45f, 0.85f);
+
+            Shapes.CreateSlope("Wedge", root.transform, 0f, width, 0f, wedgeLength, 0f, height, height, wedgeColor);
+            obstacle.localSlopes.Add(new Bounds(new Vector3(0f, height / 2f, wedgeLength / 2f), new Vector3(width, height, wedgeLength)));
+
+            obstacle.AddBox("Top", new Vector3(0f, height / 2f, wedgeLength + topLength / 2f), new Vector3(width, height, topLength), topColor);
             return obstacle;
         }
 
