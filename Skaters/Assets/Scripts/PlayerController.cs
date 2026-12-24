@@ -39,6 +39,8 @@ namespace Skaters
         private const float MaxSubstep = 0.2f;
         private const float SnapDownDistance = 0.3f;
 
+        /// <summary>Положение в координатах трассы: x — вбок, y — высота, z — пройденный путь.</summary>
+        public Vector3 TrackPosition { get; private set; }
         public float Speed { get; private set; }
         public bool Grounded { get; private set; } = true;
         public bool Crouching { get; private set; }
@@ -62,12 +64,26 @@ namespace Skaters
         private readonly List<Trick> jumpTricks = new List<Trick>();
 
         private float Height => Crouching ? CrouchHeight : StandHeight;
-        private static float MaxX => TrackGenerator.RoadHalfWidth - 0.75f;
 
         private void Awake()
         {
             Speed = StartSpeed;
             BuildVisual();
+        }
+
+        private void Start() => SyncTransform();
+
+        /// <summary>Ставит модель в мир по координатам трассы и разворачивает по направлению дороги.</summary>
+        private void SyncTransform()
+        {
+            TrackGenerator track = TrackGenerator.Current;
+            if (track == null)
+            {
+                transform.position = TrackPosition;
+                return;
+            }
+
+            transform.SetPositionAndRotation(track.TrackToWorld(TrackPosition), track.TrackRotation(TrackPosition.z));
         }
 
         private void BuildVisual()
@@ -126,7 +142,7 @@ namespace Skaters
             }
 
             // Встать из приседа под перекладиной нельзя — остаёмся присевшими.
-            if (wasCrouching && !Crouching && Grounded && HitsSolid(transform.position, StandHeight))
+            if (wasCrouching && !Crouching && Grounded && HitsSolid(TrackPosition, StandHeight))
             {
                 Crouching = true;
             }
@@ -146,6 +162,7 @@ namespace Skaters
                 Step(forwardMove / steps, sideMove / steps, stepDt);
             }
 
+            SyncTransform();
             if (!Crashed)
             {
                 UpdateTrick(dt);
@@ -155,10 +172,14 @@ namespace Skaters
 
         private void Step(float forward, float side, float dt)
         {
-            Vector3 pos = transform.position;
+            Vector3 pos = TrackPosition;
+            int lane = TrackGenerator.XToLane(pos.x);
             pos.z += forward;
-            pos.x = Mathf.Clamp(pos.x + side, -MaxX, MaxX);
-            if (Mathf.Abs(pos.x) >= MaxX) sideVelocity = 0f;
+
+            // Вбок можно ехать свободно в пределах дороги, но более высокая соседняя полоса — стенка.
+            float wanted = pos.x + side;
+            pos.x = Mathf.Clamp(wanted, MinX(pos, lane), MaxX(pos, lane));
+            if (!Mathf.Approximately(pos.x, wanted)) sideVelocity = 0f;
 
             float previousY = pos.y;
             float support = SupportHeight(pos, previousY);
@@ -186,14 +207,52 @@ namespace Skaters
                 if (verticalVelocity <= 0f && pos.y <= support)
                 {
                     pos.y = support;
-                    transform.position = pos;
+                    TrackPosition = pos;
                     Land();
                     if (Crashed) return;
                 }
             }
 
-            transform.position = pos;
+            TrackPosition = pos;
+            if (pos.y < -20f)
+            {
+                Fall("Слетел с трассы");
+                return;
+            }
             CheckObstacles(pos);
+        }
+
+        /// <summary>Правая граница, куда можно сдвинуться с полосы lane: край дороги или стенка более высокой полосы.</summary>
+        private float MaxX(Vector3 pos, int lane) => SideLimit(pos, lane, 1);
+
+        private float MinX(Vector3 pos, int lane) => SideLimit(pos, lane, -1);
+
+        private float SideLimit(Vector3 pos, int lane, int dir)
+        {
+            TrackGenerator track = TrackGenerator.Current;
+            float edgeOfLane = (lane + dir * 0.5f) * TrackGenerator.LaneWidth - dir * HalfWidth;
+            if (track == null) return dir * 100f;
+
+            int half = track.HalfLanesAt(pos.z);
+            if (Mathf.Abs(lane) > half)
+            {
+                // Полоса под нами закончилась (например, перелетели стенку) — возвращаем на край дороги.
+                return dir * ((half + 0.5f) * TrackGenerator.LaneWidth - HalfWidth);
+            }
+
+            int next = lane + dir;
+            if (!track.LaneHeight(pos.z, next, out float h))
+            {
+                return edgeOfLane;
+            }
+
+            if (h > pos.y + StepTolerance)
+            {
+                return edgeOfLane;
+            }
+
+            // Соседняя полоса не выше — можно ехать дальше, до её внешнего края или следующей стенки.
+            return dir * 100f;
         }
 
         /// <summary>
@@ -203,18 +262,34 @@ namespace Skaters
         /// </summary>
         private static float SupportHeight(Vector3 pos, float feetY)
         {
-            float support = 0f;
+            // Дорога: самая высокая из полос под доской, на которую можно встать.
+            // Если полос под нами нет (улетели за край), опоры нет — скейтер падает.
+            float support = -1000f;
             TrackGenerator track = TrackGenerator.Current;
-            if (track != null)
+            if (track == null)
             {
-                support = Mathf.Max(track.GroundHeight(pos.z - HalfDepth), track.GroundHeight(pos.z + HalfDepth));
+                support = 0f;
+            }
+            else
+            {
+                int first = TrackGenerator.XToLane(pos.x - HalfWidth);
+                int last = TrackGenerator.XToLane(pos.x + HalfWidth);
+                for (int lane = first; lane <= last; lane++)
+                {
+                    float a, b;
+                    bool hasA = track.LaneHeight(pos.z - HalfDepth, lane, out a);
+                    bool hasB = track.LaneHeight(pos.z + HalfDepth, lane, out b);
+                    if (!hasA && !hasB) continue;
+                    float h = Mathf.Max(hasA ? a : -1000f, hasB ? b : -1000f);
+                    if (h <= feetY + StepTolerance && h > support) support = h;
+                }
             }
 
             foreach (Obstacle obstacle in Obstacle.All)
             {
                 if (obstacle == null || obstacle.IsRamp) continue;
 
-                foreach (Bounds box in obstacle.WorldBoxes())
+                foreach (Bounds box in obstacle.TrackBoxes())
                 {
                     bool overlapsXZ = Mathf.Abs(box.center.x - pos.x) < box.extents.x + HalfWidth &&
                                       Mathf.Abs(box.center.z - pos.z) < box.extents.z + HalfDepth;
@@ -225,7 +300,7 @@ namespace Skaters
                     }
                 }
 
-                foreach (Bounds slope in obstacle.WorldSlopes())
+                foreach (Bounds slope in obstacle.TrackSlopes())
                 {
                     // Высоту заезда берём под передним краем доски, чтобы плавно въехать на площадку.
                     float front = pos.z + HalfDepth;
@@ -259,7 +334,7 @@ namespace Skaters
             foreach (Obstacle obstacle in Obstacle.All)
             {
                 if (obstacle == null || obstacle.IsRamp) continue;
-                foreach (Bounds box in obstacle.WorldBoxes())
+                foreach (Bounds box in obstacle.TrackBoxes())
                 {
                     if (playerBox.Intersects(box)) return true;
                 }
@@ -350,7 +425,7 @@ namespace Skaters
             {
                 if (obstacle == null) continue;
 
-                foreach (Bounds box in obstacle.WorldBoxes())
+                foreach (Bounds box in obstacle.TrackBoxes())
                 {
                     if (!playerBox.Intersects(box)) continue;
 

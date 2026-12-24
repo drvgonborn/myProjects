@@ -57,6 +57,10 @@ namespace Skaters
         [Range(0f, 1f)] public float VerticalChance = 0.4f;
         [Tooltip("Доля кусков с верхними платформами и заездами на них.")]
         [Range(0f, 1f)] public float PlatformChance = 0.2f;
+        [Tooltip("Доля кусков трассы с поворотом.")]
+        [Range(0f, 1f)] public float TurnChance = 0.35f;
+        [Tooltip("Как часто трасса расширяется или сужается.")]
+        [Range(0f, 1f)] public float WidthChangeChance = 0.2f;
 
         /// <summary>Встроенные заготовки: город, парк, порт, неоновая ночь.</summary>
         public static List<LocationPreset> CreateDefaults()
@@ -73,6 +77,7 @@ namespace Skaters
             park.ObstacleDensity = 0.85f;
             park.VerticalChance = 0.5f;
             park.PlatformChance = 0.1f;
+            park.TurnChance = 0.55f;
 
             var port = Create("Порт", new Color(0.75f, 0.72f, 0.68f), DecorStyle.Containers,
                 new Color(0.38f, 0.36f, 0.33f), new Color(0.95f, 0.8f, 0.2f),
@@ -80,6 +85,8 @@ namespace Skaters
             port.ObstacleDensity = 1.15f;
             port.VerticalChance = 0.35f;
             port.PlatformChance = 0.35f;
+            port.TurnChance = 0.2f;
+            port.WidthChangeChance = 0.3f;
             port.FogStart = 70f;
             port.FogEnd = 200f;
 
@@ -89,6 +96,8 @@ namespace Skaters
             neon.ObstacleDensity = 1.3f;
             neon.VerticalChance = 0.55f;
             neon.PlatformChance = 0.25f;
+            neon.TurnChance = 0.5f;
+            neon.WidthChangeChance = 0.3f;
             neon.SunColor = new Color(0.6f, 0.55f, 0.9f);
             neon.SunIntensity = 0.45f;
             neon.FogStart = 50f;

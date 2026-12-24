@@ -1,14 +1,32 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Skaters
 {
     /// <summary>
     /// Простые фигуры-заглушки вместо моделей. Коллайдеры удаляются: столкновения считаются вручную.
+    /// Материалы одного цвета общие, чтобы Unity могла рисовать их пачками (важно для телефонов).
     /// </summary>
     public static class Shapes
     {
+        private static readonly Dictionary<Color, Material> Plain = new Dictionary<Color, Material>();
+        private static readonly Dictionary<Color, Material> Glowing = new Dictionary<Color, Material>();
+
         public static GameObject Create(PrimitiveType type, string name, Transform parent,
             Vector3 localPosition, Vector3 localScale, Color color)
+        {
+            return CreateWith(type, name, parent, localPosition, localScale, color, false);
+        }
+
+        /// <summary>Фигура, которая светится своим цветом (для неоновых локаций).</summary>
+        public static GameObject CreateGlowing(PrimitiveType type, string name, Transform parent,
+            Vector3 localPosition, Vector3 localScale, Color color)
+        {
+            return CreateWith(type, name, parent, localPosition, localScale, color, true);
+        }
+
+        private static GameObject CreateWith(PrimitiveType type, string name, Transform parent,
+            Vector3 localPosition, Vector3 localScale, Color color, bool glow)
         {
             GameObject go = GameObject.CreatePrimitive(type);
             go.name = name;
@@ -16,19 +34,29 @@ namespace Skaters
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPosition;
             go.transform.localScale = localScale;
-            go.GetComponent<Renderer>().material.color = color;
+
+            var renderer = go.GetComponent<Renderer>();
+            renderer.sharedMaterial = GetMaterial(renderer.sharedMaterial, color, glow);
             return go;
         }
 
-        /// <summary>Фигура, которая светится своим цветом (для неоновых локаций).</summary>
-        public static GameObject CreateGlowing(PrimitiveType type, string name, Transform parent,
-            Vector3 localPosition, Vector3 localScale, Color color)
+        private static Material GetMaterial(Material template, Color color, bool glow)
         {
-            GameObject go = Create(type, name, parent, localPosition, localScale, color);
-            Material material = go.GetComponent<Renderer>().material;
-            material.EnableKeyword("_EMISSION");
-            material.SetColor("_EmissionColor", color * 2f);
-            return go;
+            Dictionary<Color, Material> cache = glow ? Glowing : Plain;
+            if (cache.TryGetValue(color, out Material material) && material != null)
+            {
+                return material;
+            }
+
+            material = new Material(template) { color = color };
+            if (glow)
+            {
+                material.EnableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", color * 2f);
+            }
+
+            cache[color] = material;
+            return material;
         }
 
         /// <summary>

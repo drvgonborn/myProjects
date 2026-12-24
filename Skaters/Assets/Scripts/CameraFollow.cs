@@ -3,15 +3,19 @@ using UnityEngine;
 namespace Skaters
 {
     /// <summary>
-    /// Камера сзади и сверху от скейтера, плавно следует за сменой полос и прыжками.
+    /// Камера сзади и сверху от скейтера. Поворачивается вместе с трассой и плавно
+    /// следует за сменой полосы, прыжками и перепадами высот.
     /// </summary>
     public class CameraFollow : MonoBehaviour
     {
         public Transform Target;
         public Vector3 Offset = new Vector3(0f, 5.5f, -9f);
         public Vector3 LookAhead = new Vector3(0f, 1f, 6f);
-        public float SideSmoothing = 8f;
+        public float PositionSmoothing = 7f;
         public float HeightSmoothing = 4f;
+        public float TurnSmoothing = 4f;
+
+        private Quaternion heading = Quaternion.identity;
 
         private void LateUpdate()
         {
@@ -20,16 +24,26 @@ namespace Skaters
                 return;
             }
 
-            Vector3 desired = Target.position + Offset;
-            Vector3 current = transform.position;
             float dt = Time.deltaTime;
+            heading = Quaternion.Slerp(heading, Target.rotation, 1f - Mathf.Exp(-TurnSmoothing * dt));
 
-            current.x = Mathf.Lerp(current.x, desired.x, 1f - Mathf.Exp(-SideSmoothing * dt));
-            current.y = Mathf.Lerp(current.y, desired.y, 1f - Mathf.Exp(-HeightSmoothing * dt));
-            current.z = desired.z;
+            Vector3 desired = Target.position + heading * Offset;
+            Vector3 current = transform.position;
+            float kPos = 1f - Mathf.Exp(-PositionSmoothing * dt);
+            float kHeight = 1f - Mathf.Exp(-HeightSmoothing * dt);
 
-            transform.position = current;
-            transform.LookAt(new Vector3(current.x, Target.position.y, Target.position.z) + LookAhead);
+            var next = new Vector3(
+                Mathf.Lerp(current.x, desired.x, kPos),
+                Mathf.Lerp(current.y, desired.y, kHeight),
+                Mathf.Lerp(current.z, desired.z, kPos));
+
+            // Не даём камере отстать вдоль трассы: на большой скорости она держит дистанцию.
+            Vector3 forward = heading * Vector3.forward;
+            float lag = Vector3.Dot(desired - next, forward);
+            next += forward * lag;
+
+            transform.position = next;
+            transform.LookAt(Target.position + heading * LookAhead);
         }
 
         public void SnapToTarget()
@@ -39,8 +53,9 @@ namespace Skaters
                 return;
             }
 
-            transform.position = Target.position + Offset;
-            transform.LookAt(Target.position + LookAhead);
+            heading = Target.rotation;
+            transform.position = Target.position + heading * Offset;
+            transform.LookAt(Target.position + heading * LookAhead);
         }
     }
 }
