@@ -95,7 +95,7 @@ namespace Skaters
             player.Crash = OnCrash;
 
             track = new GameObject("Track").AddComponent<TrackGenerator>();
-            track.Player = player.transform;
+            track.Player = player;
 
             cameraFollow.Target = player.transform;
             cameraFollow.SnapToTarget();
@@ -122,7 +122,7 @@ namespace Skaters
 
                 case GameState.Playing:
                     player.Tick(input, Time.deltaTime);
-                    distance = player.transform.position.z;
+                    distance = player.TrackPosition.z;
                     UpdateEnvironment(false);
                     break;
 
@@ -139,7 +139,7 @@ namespace Skaters
         {
             if (track == null || player == null) return;
 
-            float z = player.transform.position.z;
+            float z = player.TrackPosition.z;
             int index = track.LocationIndexAt(z);
             LocationPreset location = track.LocationAt(z);
 

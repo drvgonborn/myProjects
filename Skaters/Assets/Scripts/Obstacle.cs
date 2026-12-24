@@ -17,11 +17,16 @@ namespace Skaters
         WideBar,
         /// <summary>Верхняя платформа с пологим заездом: заехать наверх и спрыгнуть с края.</summary>
         Platform,
+        /// <summary>Стенка в конце полосы, которая заканчивается (трасса сужается) — перестроиться заранее.</summary>
+        LaneEnd,
     }
 
     /// <summary>
     /// Препятствие на трассе. Состоит из одного или нескольких твёрдых параллелепипедов,
     /// по которым считаются столкновения: сверху на них можно стоять, сбоку и спереди — врезаться.
+    ///
+    /// Столкновения считаются в координатах трассы (x — вбок, y — высота, z — путь вдоль трассы),
+    /// а модель ставится в мир с учётом поворотов (TrackGenerator.TrackToWorld).
     /// </summary>
     public class Obstacle : MonoBehaviour
     {
@@ -32,6 +37,9 @@ namespace Skaters
 
         public ObstacleKind Kind;
 
+        /// <summary>Положение в координатах трассы.</summary>
+        public Vector3 TrackOrigin;
+
         /// <summary>Трамплин не твёрдый: он только подбрасывает.</summary>
         public bool IsRamp => Kind == ObstacleKind.Ramp;
 
@@ -39,32 +47,50 @@ namespace Skaters
         /// <summary>Пологие заезды: высота растёт от 0 в начале (min.z) до size.y в конце (max.z).</summary>
         private readonly List<Bounds> localSlopes = new List<Bounds>();
 
-        public IEnumerable<Bounds> WorldSlopes()
+        public IEnumerable<Bounds> TrackSlopes()
         {
-            Vector3 origin = transform.position;
+            Vector3 origin = TrackOrigin;
             foreach (Bounds slope in localSlopes)
             {
                 yield return new Bounds(origin + slope.center, slope.size);
             }
         }
 
-        public IEnumerable<Bounds> WorldBoxes()
+        public IEnumerable<Bounds> TrackBoxes()
         {
-            Vector3 origin = transform.position;
+            Vector3 origin = TrackOrigin;
             foreach (Bounds box in localBoxes)
             {
                 yield return new Bounds(origin + box.center, box.size);
             }
         }
 
-        public static Obstacle Spawn(ObstacleKind kind, Transform parent, Vector3 localPosition, float roadWidth)
+        private static Obstacle CreateRoot(string name, ObstacleKind kind, Transform parent, Vector3 trackPosition)
         {
-            var root = new GameObject(kind.ToString());
+            var root = new GameObject(name);
             root.transform.SetParent(parent, false);
-            root.transform.localPosition = localPosition;
+
+            TrackGenerator track = TrackGenerator.Current;
+            if (track != null)
+            {
+                root.transform.SetPositionAndRotation(track.TrackToWorld(trackPosition), track.TrackRotation(trackPosition.z));
+            }
+            else
+            {
+                root.transform.position = trackPosition;
+            }
 
             var obstacle = root.AddComponent<Obstacle>();
             obstacle.Kind = kind;
+            obstacle.TrackOrigin = trackPosition;
+            return obstacle;
+        }
+
+        /// <summary>Создаёт препятствие в точке трассы. roadWidth нужна для перекладины во всю ширину.</summary>
+        public static Obstacle Spawn(ObstacleKind kind, Transform parent, Vector3 trackPosition, float roadWidth)
+        {
+            Obstacle obstacle = CreateRoot(kind.ToString(), kind, parent, trackPosition);
+            GameObject root = obstacle.gameObject;
 
             switch (kind)
             {
@@ -97,6 +123,12 @@ namespace Skaters
                 case ObstacleKind.WideBar:
                     obstacle.AddGate(roadWidth);
                     break;
+
+                case ObstacleKind.LaneEnd:
+                    obstacle.AddBox("LaneEnd", new Vector3(0f, 1.25f, 0f), new Vector3(2.4f, 2.5f, 1f), new Color(1f, 0.45f, 0.1f));
+                    Shapes.Create(PrimitiveType.Cube, "Stripe", root.transform,
+                        new Vector3(0f, 1.25f, -0.51f), new Vector3(2.4f, 0.4f, 0.02f), Color.white);
+                    break;
             }
 
             return obstacle;
@@ -104,16 +136,12 @@ namespace Skaters
 
         /// <summary>
         /// Верхняя платформа: пологий заезд длиной wedgeLength и площадка длиной topLength на высоте height.
-        /// localPosition — середина полосы в начале заезда.
+        /// trackPosition — середина полосы в начале заезда (координаты трассы).
         /// </summary>
-        public static Obstacle SpawnPlatform(Transform parent, Vector3 localPosition, float height, float wedgeLength, float topLength)
+        public static Obstacle SpawnPlatform(Transform parent, Vector3 trackPosition, float height, float wedgeLength, float topLength)
         {
-            var root = new GameObject("Platform");
-            root.transform.SetParent(parent, false);
-            root.transform.localPosition = localPosition;
-
-            var obstacle = root.AddComponent<Obstacle>();
-            obstacle.Kind = ObstacleKind.Platform;
+            Obstacle obstacle = CreateRoot("Platform", ObstacleKind.Platform, parent, trackPosition);
+            GameObject root = obstacle.gameObject;
 
             const float width = 2.2f;
             var wedgeColor = new Color(0.3f, 0.8f, 0.45f);
