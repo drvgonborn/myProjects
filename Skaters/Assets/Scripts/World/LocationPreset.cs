@@ -14,6 +14,8 @@ namespace Skaters
         Port,
         /// <summary>Неоновый квартал: светящиеся перила, много ускорителей, низкие вывески — лечь на доску.</summary>
         Neon,
+        /// <summary>Горный парк: чаши, деревянные рампы, изогнутые перила, много обрывов и пропастей.</summary>
+        Mountain,
     }
 
     /// <summary>Как выглядит окружение за стенами зоны.</summary>
@@ -23,6 +25,7 @@ namespace Skaters
         Trees,
         Containers,
         NeonPillars,
+        Pines,
     }
 
     /// <summary>
@@ -75,14 +78,40 @@ namespace Skaters
         [Tooltip("Шанс приподнятой террасы в ряду объектов: другой уровень высоты внутри зоны.")]
         [Range(0f, 1f)] public float TerraceChance = 0.3f;
 
+        [Header("Высота и пропасти")]
+        [Tooltip("Шанс, что вместо обычного перехода будет пропасть, обрыв вниз или взлёт вверх.")]
+        [Range(0f, 1f)] public float GapChance = 0.4f;
+        [Tooltip("Видимая высота стен по краям. Низкие стены открывают вид, но выехать за них всё равно нельзя.")]
+        public float VisibleWallHeight = 3.5f;
+        [Tooltip("Цвет воды или дна далеко внизу.")]
+        public Color ValleyColor = new Color(0.16f, 0.3f, 0.38f);
+        [Tooltip("Цвет гор на горизонте. Их видно, только если туман заканчивается дальше 250 м.")]
+        public Color MountainColor = new Color(0.35f, 0.45f, 0.58f);
+
         [Header("Сложность")]
         [Tooltip("Насколько плотно стоят объекты (1 — обычно).")]
         [Range(0.3f, 2f)] public float Density = 1f;
         [Range(0f, 1f)] public float BoosterChance = 0.3f;
 
-        /// <summary>Встроенные заготовки: площадь, скейт-парк, порт, неоновый квартал.</summary>
+        /// <summary>Встроенные заготовки: горный парк, площадь, скейт-парк, порт, неоновый квартал.</summary>
         public static List<LocationPreset> CreateDefaults()
         {
+            var mountain = Create("Горный парк", ZoneLayout.Mountain, DecorStyle.Pines);
+            mountain.SkyColor = new Color(0.66f, 0.8f, 0.92f);
+            mountain.SunColor = new Color(1f, 0.94f, 0.82f);
+            mountain.GroundColor = new Color(0.66f, 0.65f, 0.62f);
+            mountain.RampColor = new Color(0.8f, 0.6f, 0.34f);
+            mountain.RailColor = new Color(0.85f, 0.2f, 0.18f);
+            mountain.WallColor = new Color(0.42f, 0.41f, 0.38f);
+            mountain.ValleyColor = new Color(0.12f, 0.38f, 0.46f);
+            mountain.DecorColors = new[] { new Color(0.13f, 0.32f, 0.2f), new Color(0.18f, 0.38f, 0.22f), new Color(0.1f, 0.27f, 0.2f) };
+            mountain.FogStart = 90f;
+            mountain.FogEnd = 420f;
+            mountain.WidthRange = new Vector2(20f, 32f);
+            mountain.ZoneLength = new Vector2(45f, 65f);
+            mountain.GapChance = 0.75f;
+            mountain.VisibleWallHeight = 0.7f;
+
             var plaza = Create("Городская площадь", ZoneLayout.Plaza, DecorStyle.Buildings);
             plaza.SkyColor = new Color(0.55f, 0.78f, 0.95f);
             plaza.GroundColor = new Color(0.62f, 0.6f, 0.58f);
@@ -123,10 +152,11 @@ namespace Skaters
             neon.SunIntensity = 0.45f;
             neon.FogStart = 40f;
             neon.FogEnd = 140f;
+            neon.ValleyColor = new Color(0.03f, 0.03f, 0.08f);
             neon.BoosterChance = 0.55f;
             neon.Density = 1.3f;
 
-            return new List<LocationPreset> { plaza, park, port, neon };
+            return new List<LocationPreset> { mountain, plaza, park, port, neon };
         }
 
         private static LocationPreset Create(string name, ZoneLayout layout, DecorStyle decor)

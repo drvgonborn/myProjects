@@ -22,6 +22,10 @@ namespace Skaters
         public float Roll, Pitch, Yaw;
         /// <summary>Грэб: скейтер держит доску рукой, доска остаётся под ногами.</summary>
         public bool IsGrab;
+        /// <summary>Доска снята с ног и вытянута в руке. До земли её нужно успеть вернуть, иначе падение.</summary>
+        public bool BoardInHand;
+        /// <summary>Очки за каждую секунду удержания (грэбы и трюки с доской в руке).</summary>
+        public int HoldPoints;
     }
 
     /// <summary>
@@ -44,7 +48,7 @@ namespace Skaters
             var t = new TrickDef[GameInput.TrickButtons, 5];
             TrickDef Flip(string n, int p, float roll, float pitch, float yaw, float dur = 0.45f) =>
                 new TrickDef { Name = n, Points = p, Duration = dur, Roll = roll, Pitch = pitch, Yaw = yaw };
-            TrickDef Grab(string n, int p) => new TrickDef { Name = n, Points = p, Duration = 0.55f, IsGrab = true };
+            TrickDef Grab(string n, int p) => new TrickDef { Name = n, Points = p, Duration = 0.4f, IsGrab = true, HoldPoints = 150 };
 
             // J — флипы.
             t[0, (int)TrickDirection.None] = Flip("Kickflip", 100, 360f, 0f, 0f);
@@ -66,6 +70,14 @@ namespace Skaters
             t[2, (int)TrickDirection.Down] = Flip("Tre Flip", 200, 360f, 0f, 360f, 0.55f);
             return t;
         }
+
+        /// <summary>K в большом прыжке, если не отпускать: тело вытянуто, руки в стороны, доска в руке.</summary>
+        public static readonly TrickDef ChristAir = new TrickDef { Name = "Christ Air", Points = 200, Duration = 0.35f, BoardInHand = true, HoldPoints = 350 };
+        /// <summary>L в большом прыжке: доска в руке, ноги «шагают» по воздуху.</summary>
+        public static readonly TrickDef Airwalk = new TrickDef { Name = "Airwalk", Points = 180, Duration = 0.35f, BoardInHand = true, HoldPoints = 320 };
+
+        private const float ChristAirDelay = 0.3f;
+        private const float BoardReturnTime = 0.25f;
 
         public static TrickDef AirTrick(int button, TrickDirection dir) => AirTricks[button, (int)dir];
 
@@ -106,6 +118,22 @@ namespace Skaters
         public TrickDef Current { get; private set; }
         public float CurrentProgress => Current == null ? 0f : Mathf.Clamp01(currentTime / Current.Duration);
         private float currentTime;
+        private int currentButton;
+        private bool plainPress;
+        private bool returning;
+        private float returnTime;
+        private float flipAtStart;
+
+        /// <summary>0 — доска под ногами, 1 — в вытянутой руке.</summary>
+        public float HandBlend
+        {
+            get
+            {
+                if (Current == null || !Current.BoardInHand) return 0f;
+                float t = returning ? 1f - returnTime / BoardReturnTime : currentTime / 0.2f;
+                return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t));
+            }
+        }
 
         private float spinDegrees;
         private float flipDegrees;
@@ -133,32 +161,83 @@ namespace Skaters
             groundedIdle = 0f;
         }
 
-        /// <summary>Каждый физический кадр в воздухе: накопить вращение и продвинуть текущий трюк.</summary>
-        public void AirStep(float yawRateDeg, float pitchRateDeg, float dt)
+        /// <summary>
+        /// Каждый физический кадр в воздухе: накопить вращение и продвинуть текущий трюк.
+        /// held — какие кнопки трюков зажаты, bigAir — большой прыжок, в нём доступны трюки с доской в руке.
+        /// </summary>
+        public void AirStep(float yawRateDeg, float pitchRateDeg, bool[] held, bool bigAir, float dt)
         {
             spinDegrees += yawRateDeg * dt;
             flipDegrees += pitchRateDeg * dt;
+            if (Current != null) AdvanceTrick(held[currentButton], bigAir, dt);
 
-            if (Current != null)
+            if (Current == null) LiveText = RotationName();
+            else if (Current.HoldPoints > 0) LiveText = Current.Name + "  " + currentTime.ToString("0.0") + " с";
+            else LiveText = Current.Name;
+        }
+
+        private void AdvanceTrick(bool held, bool bigAir, float dt)
+        {
+            if (returning)
             {
-                currentTime += dt;
-                if (currentTime >= Current.Duration)
-                {
-                    Add(Current.Name, Current.Points);
-                    Current = null;
-                }
+                returnTime += dt;
+                if (returnTime >= BoardReturnTime) Complete();
+                return;
             }
 
-            LiveText = Current != null ? Current.Name : RotationName();
+            currentTime += dt;
+
+            // Короткое K — Indy; если не отпускать в большом прыжке, скейтер снимает доску с ног.
+            if (currentButton == 1 && plainPress && bigAir && held && !Current.BoardInHand && currentTime >= ChristAirDelay)
+            {
+                Current = ChristAir;
+                currentTime = 0f;
+                flipAtStart = flipDegrees;
+                return;
+            }
+
+            if (currentTime < Current.Duration) return;
+            if (Current.HoldPoints > 0 && held) return;
+            if (Current.BoardInHand) returning = true;
+            else Complete();
         }
 
-        public bool TryStartAirTrick(int button, TrickDirection dir)
+        private void Complete()
+        {
+            string name = Current.Name;
+            int points = Current.Points + Mathf.RoundToInt(Current.HoldPoints * Mathf.Max(0f, currentTime - Current.Duration));
+            if (Current.BoardInHand && Mathf.Abs(flipDegrees - flipAtStart) > 200f)
+            {
+                name += " в сальто";
+                points += 250;
+            }
+            Add(name, points);
+            Current = null;
+            returning = false;
+        }
+
+        public bool TryStartAirTrick(int button, TrickDirection dir, bool bigAir)
         {
             if (Current != null) return false;
-            Current = AirTrick(button, dir);
+            plainPress = dir == TrickDirection.None;
+            Current = bigAir && button == 2 && plainPress ? Airwalk : AirTrick(button, dir);
+            currentButton = button;
             currentTime = 0f;
+            returning = false;
+            returnTime = 0f;
+            flipAtStart = flipDegrees;
             return true;
         }
+
+        /// <summary>Обычный грэб можно держать до самой земли: при касании он просто заканчивается.</summary>
+        public void ReleaseGrab()
+        {
+            if (Current == null || !Current.IsGrab) return;
+            if (currentTime >= 0.2f) Complete();
+            else Current = null;
+        }
+
+        public void AddBonus(string name, int points) => Add(name, points);
 
         /// <summary>Чистое приземление: засчитать спины и сальто.</summary>
         public void OnLand()
@@ -167,6 +246,7 @@ namespace Skaters
             int flips = Mathf.FloorToInt((Mathf.Abs(flipDegrees) + 50f) / 360f);
             if (flips > 0) Add((flips > 1 ? flips + "x " : "") + (flipDegrees > 0 ? "Frontflip" : "Backflip"), FlipPointsPer360 * flips);
             if (halfSpins > 0) Add(halfSpins * 180 + " Spin", SpinPointsPer180 * halfSpins);
+            if (flips > 0 && halfSpins > 0) Add("Cork", 200);
 
             spinDegrees = flipDegrees = 0f;
             groundedIdle = 0f;
@@ -289,7 +369,7 @@ namespace Skaters
                 }
             }
 
-            if (Current != null && !Current.IsGrab)
+            if (Current != null && !Current.IsGrab && !Current.BoardInHand)
             {
                 float t = CurrentProgress;
                 return Quaternion.Euler(Current.Pitch * t, Current.Yaw * t, Current.Roll * t);

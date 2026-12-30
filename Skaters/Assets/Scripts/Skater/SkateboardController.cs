@@ -49,20 +49,41 @@ namespace Skaters
         public float MaxLandingSideways = 50f;
 
         [Header("Грайнд")]
-        public float GrindCatchRadius = 0.5f;
         public float GrindMinSpeed = 4f;
+        public float GrindMaxSpeed = 24f;
+
+        [Header("Большой прыжок")]
+        [Tooltip("Быстрее этой скорости на земле скейт сам притормаживает.")]
+        public float ComfortSpeed = 22f;
+        [Tooltip("За сколько секунд до касания доска начинает доворачиваться под склон.")]
+        public float LandingAssistTime = 0.5f;
 
         [Header("Падения")]
         public float CrashImpactSpeed = 7.5f;
 
         public State Current { get; private set; } = State.Grounded;
-        public float Speed => Body.GetVelocity().magnitude;
+        public float Speed => Velocity.magnitude;
+        /// <summary>Скорость движения. На перилах доску ведёт линия, а не физика, поэтому считаем по ней.</summary>
+        public Vector3 Velocity => Current == State.Grind && rail != null
+            ? rail.DirectionAt(railT) * (railSign * railSpeed)
+            : Body.GetVelocity();
         public Rigidbody Body { get; private set; }
         public Rider Rider { get; private set; }
         public TrickSystem Tricks { get; } = new TrickSystem();
 
         /// <summary>Падение: причина.</summary>
         public System.Action<string> Bailed;
+        /// <summary>Приземление: скорость удара о поверхность.</summary>
+        public System.Action<float> Landed;
+        /// <summary>Щелчок доски при ollie или взлёте с большой рампы.</summary>
+        public System.Action Popped;
+
+        /// <summary>Большой прыжок: гравитация обычная, доступны трюки с доской в руке, камера отходит дальше.</summary>
+        public bool BigAir { get; private set; }
+        public float AirTime { get; private set; }
+        public bool OnWire => Current == State.Grind && rail != null && rail.IsWire;
+        /// <summary>Доской управляет заставка, физика выключена.</summary>
+        public bool Cinematic { get; private set; }
 
         private static readonly Vector3[] Wheels =
         {
@@ -75,12 +96,15 @@ namespace Skaters
         private float damperC;
 
         private Vector3 groundNormal = Vector3.up;
+        private Vector3 previousNormal = Vector3.up;
+        private Vector3 normalRate;
         private float ignoreGroundTimer;
         private float crouchTime;
         private float cruiseSpeed;
         private float boostTimer;
         private float upsideDownTimer;
         private GroundTrick groundTrick;
+        private bool pushing;
 
         // Ввод: Update копит нажатия, FixedUpdate их забирает.
         private float inputX, inputY;
@@ -95,6 +119,7 @@ namespace Skaters
         private float railSign;
         private float railSpeed;
         private float regrindTimer;
+        private Vector3 grindOffset;
 
         public static SkateboardController Create(Vector3 position, Quaternion rotation, Color deckColor, Color shirtColor)
         {
@@ -183,11 +208,12 @@ namespace Skaters
         private void FixedUpdate()
         {
             float dt = Time.fixedDeltaTime;
+            if (Cinematic) return;
             if (Current == State.Bailed) return;
 
-            if (Body.position.y < -30f)
+            if (LevelGenerator.Current != null && LevelGenerator.Current.IsLost(Body.position))
             {
-                Bail("Улетел с площадки");
+                Bail("Упал в пропасть");
                 return;
             }
 
@@ -202,7 +228,7 @@ namespace Skaters
             }
             else
             {
-                Body.AddForce(Physics.gravity * ExtraGravity, ForceMode.Acceleration);
+                if (!BigAir) Body.AddForce(Physics.gravity * ExtraGravity, ForceMode.Acceleration);
                 int wheelsDown = Suspension();
                 bool grounded = wheelsDown >= 2 && ignoreGroundTimer <= 0f;
 
@@ -273,6 +299,8 @@ namespace Skaters
                 Body.AddForce(forward * PushAcceleration, ForceMode.Acceleration);
             }
             Body.AddForce(-v * RollingResistance, ForceMode.Acceleration);
+            float over = v.magnitude - ComfortSpeed;
+            if (over > 0f) Body.AddForce(-v.normalized * over * 1.5f, ForceMode.Acceleration);
             if (groundTrick == GroundTrick.Powerslide)
             {
                 Body.AddForce(-forward * Mathf.Sign(vForward) * Mathf.Min(6f, Mathf.Abs(vForward)), ForceMode.Acceleration);
@@ -297,14 +325,21 @@ namespace Skaters
 
             Body.AddTorque(n * (targetYaw - yawRate) * 10f, ForceMode.Acceleration);
 
-            // Прилегание доски к поверхности.
+            // Прилегание доски к поверхности. На закруглении рампы доска должна поворачиваться вместе с ней,
+            // поэтому гасим вращение не до нуля, а до скорости поворота самой поверхности.
+            Vector3 rate = Vector3.Cross(previousNormal, n) / dt;
+            normalRate = Vector3.Lerp(normalRate, Vector3.ClampMagnitude(rate, 8f), 1f - Mathf.Exp(-10f * dt));
+            previousNormal = n;
             Vector3 tilt = Vector3.Cross(transform.up, n);
-            Vector3 wNoYaw = w - n * yawRate;
+            Vector3 wNoYaw = w - n * yawRate - normalRate;
             Body.AddTorque(tilt * AlignStrength - wNoYaw * 6f, ForceMode.Acceleration);
 
             // Присед (S) — заряжает ollie.
             bool crouching = inputY < -0.3f && groundTrick == GroundTrick.None;
             crouchTime = crouching ? crouchTime + dt : 0f;
+            // Присев на спуске, скейтер разгоняется быстрее.
+            if (crouching && v.y < -0.5f) Body.AddForce(forward * 4f, ForceMode.Acceleration);
+            pushing = canPush && !crouching && vForward < target - 0.3f && n.y > 0.95f;
 
             // Скатились задом (например, с квотерпайпа без прыжка) — разворачиваемся по ходу движения.
             if (vForward < -1.5f && Vector3.Dot(n, Vector3.up) > 0.9f)
@@ -341,11 +376,31 @@ namespace Skaters
             crouchTime = 0f;
             ignoreGroundTimer = 0.2f;
             TakeOff();
+            Popped?.Invoke();
+        }
+
+        /// <summary>Взлёт с большой рампы или обрыва: хватило скорости — летим точно до места посадки.</summary>
+        public void Launch(LaunchZone zone)
+        {
+            if (Cinematic || Current == State.Bailed || Current == State.Grind) return;
+            if (BigAir && AirTime < 0.6f) return;
+            if (Vector3.Dot(Body.GetVelocity(), zone.transform.forward) < zone.MinSpeed) return;
+
+            Body.SetVelocity(zone.LaunchVelocity(Body.position));
+            Body.angularVelocity = Vector3.zero;
+            ignoreGroundTimer = 0.25f;
+            if (Current != State.Air) TakeOff();
+            BigAir = true;
+            AirTime = 0f;
+            Popped?.Invoke();
         }
 
         private void TakeOff()
         {
             Current = State.Air;
+            BigAir = false;
+            AirTime = 0f;
+            pushing = false;
             upsideDownTimer = 0f;
             groundTrick = GroundTrick.None;
             Tricks.OnTakeoff();
@@ -355,12 +410,13 @@ namespace Skaters
         {
             // Двигаться в воздухе нельзя: на скорость влияет только физика.
             // Кнопки трюков (с направлением или без) — трюк доской; одно направление — вращение тела.
+            AirTime += dt;
             bool trickPressed = false;
             for (int i = 0; i < GameInput.TrickButtons; i++)
             {
                 if (!trickLatched[i]) continue;
                 trickPressed = true;
-                Tricks.TryStartAirTrick(i, Direction());
+                Tricks.TryStartAirTrick(i, Direction(), BigAir);
                 break;
             }
 
@@ -374,26 +430,82 @@ namespace Skaters
             else
             {
                 Body.angularVelocity = w * Mathf.Exp(-AirAngularDamping * dt);
+                LandingAssist(dt);
             }
 
             w = Body.angularVelocity;
-            Tricks.AirStep(Vector3.Dot(w, Vector3.up) * Mathf.Rad2Deg, Vector3.Dot(w, transform.right) * Mathf.Rad2Deg, dt);
+            Tricks.AirStep(Vector3.Dot(w, Vector3.up) * Mathf.Rad2Deg, Vector3.Dot(w, transform.right) * Mathf.Rad2Deg,
+                trickHeld, BigAir, dt);
 
             if (regrindTimer <= 0f) TryCatchRail();
+        }
+
+        /// <summary>
+        /// Когда игрок не крутится сам, доска мягко доворачивается колёсами к месту касания.
+        /// Помогает только тем, кто уже почти попал: сильно перевёрнутого скейтера это не спасёт.
+        /// </summary>
+        private void LandingAssist(float dt)
+        {
+            Vector3 v = Body.GetVelocity();
+            float speed = v.magnitude;
+            if (speed < 2f) return;
+
+            Vector3 up;
+            float time;
+            float maxAngle;
+            if (v.y < 0f && Physics.Raycast(Body.position, v / speed, out RaycastHit hit, speed * LandingAssistTime,
+                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
+                hit.normal.y > 0.4f && Surface.KindOf(hit.collider) == SurfaceKind.Ground)
+            {
+                up = hit.normal;
+                time = Mathf.Max(0.05f, hit.distance / speed * 0.6f);
+                maxAngle = BigAir ? 100f : 55f;
+            }
+            else if (BigAir && AirTime > 0.25f)
+            {
+                // Далеко до земли: просто выравниваемся после наклона рампы.
+                up = Vector3.up;
+                time = 0.6f;
+                maxAngle = 110f;
+            }
+            else
+            {
+                return;
+            }
+
+            Vector3 forward = Vector3.ProjectOnPlane(v, up);
+            if (forward.magnitude < 1f) return;
+            if (Vector3.Dot(forward, transform.forward) < 0f) forward = -forward;
+
+            Quaternion delta = Quaternion.LookRotation(forward, up) * Quaternion.Inverse(Body.rotation);
+            delta.ToAngleAxis(out float angle, out Vector3 axis);
+            if (angle > 180f)
+            {
+                angle = 360f - angle;
+                axis = -axis;
+            }
+            if (angle < 0.5f || angle > maxAngle) return;
+
+            float rate = Mathf.Min(angle / time, 450f) * Mathf.Deg2Rad;
+            Body.angularVelocity = Vector3.Lerp(Body.angularVelocity, axis.normalized * rate, 1f - Mathf.Exp(-15f * dt));
         }
 
         private void Land()
         {
             Vector3 n = groundNormal;
             Vector3 v = Body.GetVelocity();
+            float impact = Mathf.Max(0f, -Vector3.Dot(v, n));
+            float tilt = Vector3.Angle(transform.up, n);
+            float sideways = 0f;
 
+            Tricks.ReleaseGrab();
             if (Tricks.InAirTrick)
             {
-                Bail("Не докрутил " + Tricks.Current.Name);
+                Bail(Tricks.Current.BoardInHand ? "Не вернул доску под ноги" : "Не докрутил " + Tricks.Current.Name);
                 return;
             }
 
-            if (Vector3.Angle(transform.up, n) > MaxLandingTilt)
+            if (tilt > MaxLandingTilt)
             {
                 Bail("Приземлился криво");
                 return;
@@ -406,6 +518,7 @@ namespace Skaters
                 float angle = Vector3.Angle(forward, along);
                 bool fakie = angle > 90f;
                 if (fakie) angle = 180f - angle;
+                sideways = angle;
                 if (angle > MaxLandingSideways)
                 {
                     Bail("Приземлился боком");
@@ -419,8 +532,32 @@ namespace Skaters
                 }
             }
 
+            // После большого прыжка гасим удар о склон сразу, иначе доска отскочит от пружин.
+            if (BigAir) Body.SetVelocity(along);
+
             Current = State.Grounded;
             Tricks.OnLand();
+            RateLanding(tilt, sideways, along);
+            BigAir = false;
+            previousNormal = n;
+            normalRate = Vector3.zero;
+            Rider.Impact(impact);
+            Landed?.Invoke(impact);
+        }
+
+        /// <summary>Ровная посадка после большого прыжка даёт толчок и множитель, кривая — отнимает скорость.</summary>
+        private void RateLanding(float tilt, float sideways, Vector3 along)
+        {
+            if (!BigAir || AirTime < 1f) return;
+            if (tilt < 12f && sideways < 12f)
+            {
+                Tricks.AddBonus("Идеальная посадка", 150);
+                boostTimer = 1.5f;
+            }
+            else if (tilt > 25f || sideways > 30f)
+            {
+                Body.SetVelocity(along * 0.75f);
+            }
         }
 
         // ---------- Грайнд ----------
@@ -434,17 +571,17 @@ namespace Skaters
 
             foreach (GrindRail candidate in GrindRail.All)
             {
-                if (candidate == null || (candidate == lastRail && regrindTimer > 0f)) continue;
+                if (candidate == null || (candidate == lastRail && regrindTimer > 0f) || !candidate.IsNear(bottom)) continue;
 
                 float t = candidate.ClosestT(bottom);
                 if (t <= 0.001f || t >= 0.999f) continue;
                 Vector3 p = candidate.PointAt(t);
                 Vector3 d = bottom - p;
-                Vector3 dir = candidate.Direction;
+                Vector3 dir = candidate.DirectionAt(t);
                 Vector3 perp = d - dir * Vector3.Dot(d, dir);
                 float vertical = perp.y;
                 float horizontal = new Vector3(perp.x, 0f, perp.z).magnitude;
-                if (horizontal > GrindCatchRadius || vertical < -0.15f || vertical > 0.6f) continue;
+                if (horizontal > candidate.CatchRadius || vertical < -candidate.CatchBelow || vertical > candidate.CatchAbove) continue;
 
                 float alongDot = Vector3.Dot(v.normalized, dir);
                 if (Mathf.Abs(alongDot) < 0.55f) continue;
@@ -459,10 +596,13 @@ namespace Skaters
             if (Current == State.Grounded) Tricks.OnTakeoff();
             rail = target;
             railT = t;
+            // Доску подтягивает к линии плавно, а не рывком.
+            grindOffset = Body.position - (target.PointAt(t) + Vector3.up * 0.1f);
             railSign = sign;
             railSpeed = Mathf.Max(speed, GrindMinSpeed);
             Body.isKinematic = true;
             Current = State.Grind;
+            BigAir = false;
             Tricks.StartGrind(GrindStyleFromInput());
         }
 
@@ -487,9 +627,9 @@ namespace Skaters
                 if (trickLatched[i]) Tricks.SetGrindStyle((GrindStyle)(i + 1));
             }
 
-            Vector3 dir = rail.Direction * railSign;
+            Vector3 dir = rail.DirectionAt(railT) * railSign;
             float downhill = Vector3.Dot(Physics.gravity * (1f + ExtraGravity), dir);
-            railSpeed = Mathf.Max(GrindMinSpeed * 0.5f, railSpeed + (downhill - 0.8f) * dt);
+            railSpeed = Mathf.Clamp(railSpeed + (downhill - 0.8f) * dt, GrindMinSpeed * 0.5f, GrindMaxSpeed);
             railT += railSign * railSpeed * dt / Mathf.Max(0.01f, rail.Length);
             Tricks.GrindStep(dt);
 
@@ -505,15 +645,17 @@ namespace Skaters
                 return;
             }
 
-            Vector3 position = rail.PointAt(railT) + Vector3.up * 0.1f;
-            Quaternion rotation = Quaternion.LookRotation(dir, Vector3.up);
+            grindOffset *= Mathf.Exp(-14f * dt);
+            Vector3 position = rail.PointAt(railT) + Vector3.up * 0.1f + grindOffset;
+            Quaternion rotation = Quaternion.Slerp(Body.rotation, Quaternion.LookRotation(dir, Vector3.up), 1f - Mathf.Exp(-18f * dt));
             Body.MovePosition(position);
             Body.MoveRotation(rotation);
         }
 
         private void LeaveGrind(float upSpeed)
         {
-            Vector3 dir = rail != null ? rail.Direction * railSign : transform.forward;
+            Vector3 dir = rail != null ? rail.DirectionAt(railT) * railSign : transform.forward;
+            bool fromWire = rail != null && rail.IsWire;
             lastRail = rail;
             rail = null;
             regrindTimer = 0.35f;
@@ -522,9 +664,44 @@ namespace Skaters
             Body.SetVelocity(dir * railSpeed + Vector3.up * upSpeed);
             Body.angularVelocity = Vector3.zero;
             Tricks.EndGrind();
-            Current = State.Air;
-            Tricks.OnTakeoff();
+            TakeOff();
+            // С провода летят мягко: так проще перепрыгнуть вышку и попасть на следующий пролёт.
+            BigAir = fromWire;
         }
+
+        // ---------- Заставка ----------
+
+        /// <summary>Заставка забирает доску себе: физика и столкновения выключены.</summary>
+        public void BeginCinematic()
+        {
+            Cinematic = true;
+            Body.isKinematic = true;
+            Body.interpolation = RigidbodyInterpolation.None;
+            Rider.BeginCinematic();
+        }
+
+        /// <summary>Возврат физике: доска уже едет со скоростью velocity.</summary>
+        public void EndCinematic(Vector3 position, Quaternion rotation, Vector3 velocity)
+        {
+            transform.SetPositionAndRotation(position, rotation);
+            Body.position = position;
+            Body.rotation = rotation;
+            boardVisual.localPosition = Vector3.zero;
+            boardVisual.localRotation = Quaternion.identity;
+            Body.interpolation = RigidbodyInterpolation.Interpolate;
+            Body.isKinematic = false;
+            Body.SetVelocity(velocity);
+            Body.angularVelocity = Vector3.zero;
+            Current = State.Grounded;
+            groundNormal = previousNormal = rotation * Vector3.up;
+            normalRate = Vector3.zero;
+            Cinematic = false;
+            ClearLatches();
+            Rider.EndCinematic(DeckTop, rotation);
+        }
+
+        /// <summary>Начать ехать сразу, без разгона с нуля (новый заезд после падения).</summary>
+        public void StartRolling(float speed) => Body.SetVelocity(transform.forward * speed);
 
         // ---------- Ускорители и падения ----------
 
@@ -587,18 +764,41 @@ namespace Skaters
         private void UpdatePose()
         {
             bool grinding = Current == State.Grind;
-            boardVisual.localRotation = Tricks.BoardPose(Current == State.Grounded ? groundTrick : GroundTrick.None, grinding);
+            Quaternion feetPose = Tricks.BoardPose(Current == State.Grounded ? groundTrick : GroundTrick.None, grinding);
+
+            // Доска переходит из-под ног в вытянутую руку и обратно.
+            float hand = Tricks.HandBlend;
+            if (hand > 0f)
+            {
+                Rider.BoardInHandPose(Tricks.Current == TrickSystem.Airwalk, out Vector3 center, out Quaternion inHand);
+                boardVisual.localRotation = Quaternion.Slerp(feetPose, inHand, hand);
+                boardVisual.localPosition = Vector3.Lerp(Vector3.zero, center + Vector3.down * 0.07f + inHand * Vector3.up * 0.1f, hand);
+            }
+            else
+            {
+                boardVisual.localPosition = Vector3.zero;
+                boardVisual.localRotation = feetPose;
+            }
 
             RiderPose pose = RiderPose.Stand;
+            TrickDef trick = Tricks.Current;
             if (grinding) pose = RiderPose.Grind;
             else if (Current == State.Air)
             {
-                if (Tricks.Current != null && Tricks.Current.IsGrab) pose = RiderPose.Grab;
-                else pose = RiderPose.Crouch;
+                if (trick == TrickSystem.ChristAir && hand > 0.3f) pose = RiderPose.ChristAir;
+                else if (trick == TrickSystem.Airwalk && hand > 0.3f) pose = RiderPose.Airwalk;
+                else if (trick != null && trick.IsGrab) pose = RiderPose.Grab;
+                else if (trick != null) pose = RiderPose.Tuck;
+                else pose = RiderPose.Air;
             }
             else if (groundTrick == GroundTrick.LieDown) pose = RiderPose.LieDown;
             else if (groundTrick == GroundTrick.Manual) pose = RiderPose.Manual;
-            else if (crouchTime > 0f) pose = RiderPose.Crouch;
+            else if (groundTrick == GroundTrick.Powerslide || crouchTime > 0f) pose = RiderPose.Crouch;
+            else if (pushing) pose = RiderPose.Push;
+
+            bool turning = Current == State.Grounded && groundTrick != GroundTrick.LieDown;
+            Rider.FeetRotation = trick == null || trick.IsGrab ? feetPose : Quaternion.identity;
+            Rider.Lean = turning ? inputX * Mathf.Clamp01(Speed / 10f) : 0f;
             Rider.SetPose(pose);
         }
     }
