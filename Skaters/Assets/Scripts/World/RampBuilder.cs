@@ -13,30 +13,43 @@ namespace Skaters
     /// </summary>
     public static class RampBuilder
     {
-        private const int ProfileSteps = 14;
+        private const int MinProfileSteps = 14;
 
         public static GameObject Kicker(Transform parent, Vector3 localPosition, float yawDegrees,
             float width, float radius, float angleDegrees, Color color)
         {
-            return Build("Kicker", parent, localPosition, yawDegrees, width, radius, angleDegrees, 0f, color, false);
+            return Build("Kicker", parent, localPosition, yawDegrees, width, radius, angleDegrees, 0f, color);
         }
 
         public static GameObject QuarterPipe(Transform parent, Vector3 localPosition, float yawDegrees,
             float width, float radius, float deckLength, Color color, Color copingColor)
         {
-            GameObject ramp = Build("QuarterPipe", parent, localPosition, yawDegrees, width, radius, 90f, deckLength, color, true);
+            return Transition(parent, localPosition, yawDegrees, width, radius, 90f, deckLength, color, copingColor);
+        }
+
+        /// <summary>
+        /// Скат с площадкой наверху и копингом по кромке. Угол может быть меньше 90°, тогда с него
+        /// удобно съезжать и вылетать вперёд (мини-рамп, чаша, посадочный склон).
+        /// </summary>
+        public static GameObject Transition(Transform parent, Vector3 localPosition, float yawDegrees,
+            float width, float radius, float angleDegrees, float deckLength, Color color, Color copingColor)
+        {
+            GameObject ramp = Build("Transition", parent, localPosition, yawDegrees, width, radius, angleDegrees, deckLength, color);
 
             // Копинг — металлическая труба по верхней кромке, по ней можно грайндить.
-            Vector3 left = new Vector3(-width / 2f, radius, radius);
-            Vector3 right = new Vector3(width / 2f, radius, radius);
+            Vector3 lip = Lip(radius, angleDegrees);
             var coping = Shapes.Create(PrimitiveType.Cube, "Coping", ramp.transform,
-                new Vector3(0f, radius - 0.03f, radius - 0.03f), new Vector3(width, 0.08f, 0.08f), copingColor);
-            GrindRail.Register(coping, ramp.transform.TransformPoint(left), ramp.transform.TransformPoint(right));
+                lip + new Vector3(0f, -0.03f, -0.03f), new Vector3(width, 0.08f, 0.08f), copingColor);
+            GrindRail.Register(coping,
+                ramp.transform.TransformPoint(lip + Vector3.left * width / 2f), ramp.transform.TransformPoint(lip + Vector3.right * width / 2f));
             return ramp;
         }
 
+        /// <summary>Верхняя кромка рампы относительно её начала: x = 0, y — высота, z — длина заезда.</summary>
+        public static Vector3 Lip(float radius, float angleDegrees) => Profile(radius, angleDegrees * Mathf.Deg2Rad);
+
         private static GameObject Build(string name, Transform parent, Vector3 localPosition, float yawDegrees,
-            float width, float radius, float angleDegrees, float deckLength, Color color, bool coping)
+            float width, float radius, float angleDegrees, float deckLength, Color color)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -47,7 +60,51 @@ namespace Skaters
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             go.AddComponent<MeshRenderer>().sharedMaterial = Shapes.MaterialFor(color);
             go.AddComponent<MeshCollider>().sharedMesh = mesh;
-            go.AddComponent<Surface>().Kind = SurfaceKind.Ground;
+            go.AddComponent<Skaters.Surface>().Kind = SurfaceKind.Ground;
+            return go;
+        }
+
+        /// <summary>Гладкая поверхность по сетке точек (в координатах parent), видимая и твёрдая сверху.</summary>
+        public static GameObject Surface(Transform parent, string name, Vector3[,] grid, Color color)
+        {
+            int rows = grid.GetLength(0);
+            int columns = grid.GetLength(1);
+            var vertices = new Vector3[rows * columns];
+            var triangles = new List<int>();
+            for (int i = 0; i < rows; i++)
+            {
+                for (int k = 0; k < columns; k++) vertices[i * columns + k] = grid[i, k];
+            }
+
+            void Up(int a, int b, int c)
+            {
+                bool facesUp = Vector3.Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]).y > 0f;
+                triangles.Add(a);
+                triangles.Add(facesUp ? b : c);
+                triangles.Add(facesUp ? c : b);
+            }
+
+            for (int i = 0; i < rows - 1; i++)
+            {
+                for (int k = 0; k < columns - 1; k++)
+                {
+                    int a = i * columns + k;
+                    Up(a, a + 1, a + columns);
+                    Up(a + 1, a + columns + 1, a + columns);
+                }
+            }
+
+            var mesh = new Mesh { name = name, vertices = vertices };
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = Shapes.MaterialFor(color);
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            go.AddComponent<Skaters.Surface>().Kind = SurfaceKind.Ground;
             return go;
         }
 
@@ -63,6 +120,8 @@ namespace Skaters
             var vertices = new List<Vector3>();
             var triangles = new List<int>();
             float hw = width / 2f;
+            // Большие рампы делим мельче, чтобы доска не спотыкалась о грани.
+            int steps = Mathf.Clamp(Mathf.CeilToInt(radius * angle / 0.5f), MinProfileSteps, 40);
 
             void Tri(Vector3 a, Vector3 b, Vector3 c, Vector3 outward)
             {
@@ -85,10 +144,10 @@ namespace Skaters
             Vector3 end = Profile(radius, angle);
 
             // Поверхность рампы.
-            for (int i = 0; i < ProfileSteps; i++)
+            for (int i = 0; i < steps; i++)
             {
-                float a0 = angle * i / ProfileSteps;
-                float a1 = angle * (i + 1) / ProfileSteps;
+                float a0 = angle * i / steps;
+                float a1 = angle * (i + 1) / steps;
                 Vector3 p0 = Profile(radius, a0);
                 Vector3 p1 = Profile(radius, a1);
                 float am = (a0 + a1) / 2f;

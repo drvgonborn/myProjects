@@ -88,6 +88,41 @@ namespace Skaters
             return go;
         }
 
+        private static Mesh cone;
+
+        /// <summary>Конус (ёлки, вершины гор): основание на y = 0, высота и диаметр — из localScale. Без коллайдера.</summary>
+        public static GameObject CreateCone(string name, Transform parent, Vector3 localPosition, Vector3 localScale, Color color)
+        {
+            if (cone == null) cone = BuildCone(7);
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPosition;
+            go.transform.localScale = localScale;
+            go.AddComponent<MeshFilter>().sharedMesh = cone;
+            go.AddComponent<MeshRenderer>().sharedMaterial = MaterialFor(color);
+            return go;
+        }
+
+        private static Mesh BuildCone(int sides)
+        {
+            var vertices = new Vector3[sides * 3];
+            var triangles = new int[sides * 3];
+            for (int i = 0; i < sides; i++)
+            {
+                float a0 = Mathf.PI * 2f * i / sides;
+                float a1 = Mathf.PI * 2f * (i + 1) / sides;
+                vertices[i * 3] = Vector3.up;
+                vertices[i * 3 + 1] = new Vector3(Mathf.Cos(a1), 0f, Mathf.Sin(a1)) * 0.5f;
+                vertices[i * 3 + 2] = new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0)) * 0.5f;
+                for (int k = 0; k < 3; k++) triangles[i * 3 + k] = i * 3 + k;
+            }
+
+            var mesh = new Mesh { name = "Cone", vertices = vertices, triangles = triangles };
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         private static Material GetMaterial(Material template, Color color, bool glow)
         {
             Dictionary<Color, Material> cache = glow ? Glowing : Plain;

@@ -7,6 +7,7 @@ namespace Skaters
     /// Бесконечный уровень из чередующихся кусков:
     /// - зона — широкая площадка локации со своей планировкой (см. ZoneBuilder);
     /// - переход — дорога между зонами: поворачивает влево или вправо, меняет ширину и высоту.
+    ///   Иногда вместо дороги — пропасть, обрыв вниз или взлёт вверх (см. GapBuilder).
     ///
     /// Так путь поворачивает, пространство расширяется и сужается, а уровни бывают на разной высоте
     /// (переходы поднимают и опускают трассу, внутри зон есть террасы, лестницы и рампы).
@@ -17,17 +18,20 @@ namespace Skaters
     {
         public static LevelGenerator Current { get; private set; }
 
-        public float BuildAhead = 260f;
+        public float BuildAhead = 320f;
         public float RemoveBehind = 60f;
-        public float MaxHeight = 8f;
+        [Tooltip("Наибольшая высота трассы. Это же и наибольший перепад обрывов и взлётов.")]
+        public float MaxHeight = 50f;
         public float MaxSlope = 0.15f;
         [Tooltip("Дальше этого угла (в градусах) от исходного направления путь поворачивает обратно.")]
         public float MaxYaw = 50f;
-        public float WallHeight = 3.5f;
 
         [Header("Локации")]
         public float LocationLength = 450f;
         public List<LocationPreset> Locations = new List<LocationPreset>();
+
+        /// <summary>Уровень воды (дна) далеко под трассой.</summary>
+        public const float ValleyY = -14f;
 
         /// <summary>Кусок уровня в координатах мира.</summary>
         private class Piece
@@ -46,6 +50,8 @@ namespace Skaters
             public float Radius;
             public LocationPreset Location;
             public GameObject Root;
+            public GapKind Gap;
+            public float ChasmWidth;
 
             public float End => S0 + Length;
         }
@@ -162,7 +168,25 @@ namespace Skaters
 
         public LocationPreset LocationAt(float s) => Locations[LocationIndexAt(s)];
 
-        public Vector3 StartPosition => pieces[0].Entry + Forward(0f) * 4f;
+        /// <summary>
+        /// Скейтер провалился: улетел ниже трассы, и приземлиться уже некуда. У обрыва вниз
+        /// отсчёт идёт от нижнего участка, иначе прыжок с него считался бы падением.
+        /// </summary>
+        public bool IsLost(Vector3 position)
+        {
+            Piece p = pieces[currentIndex];
+            float floor = Mathf.Min(p.Height0, p.Height1);
+            // Рядом с краем куска учитываем и следующий: после обрыва он ниже.
+            if (currentIndex + 1 < pieces.Count) floor = Mathf.Min(floor, Mathf.Min(pieces[currentIndex + 1].Height0, pieces[currentIndex + 1].Height1));
+            return position.y < floor - 6f;
+        }
+
+        /// <summary>Мини-рамп в начале уровня: на нём проходит заставка.</summary>
+        public ZoneBuilder.MiniRamp StartRamp { get; private set; }
+
+        /// <summary>Откуда начинается заезд без заставки: на дороге сразу за мини-рампом.</summary>
+        public Vector3 StartPosition => pieces[0].Entry + Forward(0f) * StartDistance;
+        public float StartDistance => StartRamp.EndZ + 7f;
 
         // ---------- Генерация ----------
 
@@ -172,7 +196,7 @@ namespace Skaters
             {
                 IsZone = true,
                 S0 = 0f,
-                Length = 40f,
+                Length = 75f,
                 Entry = Vector3.zero,
                 EntryYaw = 0f,
                 Width0 = 18f,
@@ -190,7 +214,10 @@ namespace Skaters
 
             if (last.IsZone)
             {
-                AddConnector(last, exit, exitYaw);
+                // Первые переходы спокойные, дальше всё чаще пропасти.
+                LocationPreset next = LocationAt(last.End + 30f);
+                if (pieces.Count > 2 && Random.value < next.GapChance) AddGap(last, next, exit, exitYaw);
+                else AddConnector(last, exit, exitYaw);
             }
             else
             {
@@ -211,6 +238,54 @@ namespace Skaters
                 pieces.Add(zone);
                 BuildZone(zone, false);
             }
+        }
+
+        private void AddGap(Piece zone, LocationPreset next, Vector3 exit, float exitYaw)
+        {
+            float height = zone.Height1;
+            GapKind kind;
+            float roll = Random.value;
+            if (height < 12f) kind = roll < 0.6f ? GapKind.Lift : GapKind.Chasm;
+            else if (height > 38f) kind = roll < 0.65f ? GapKind.Drop : GapKind.Chasm;
+            else kind = roll < 0.3f ? GapKind.Lift : roll < 0.65f ? GapKind.Drop : GapKind.Chasm;
+
+            float rise = 0f;
+            switch (kind)
+            {
+                case GapKind.Lift:
+                    rise = Random.value < 0.3f ? MaxHeight : Random.Range(12f, 28f);
+                    rise = Mathf.Min(rise, MaxHeight - height);
+                    break;
+                case GapKind.Drop:
+                    rise = Random.value < 0.4f ? -MaxHeight : -Random.Range(12f, 30f);
+                    rise = Mathf.Max(rise, -height);
+                    break;
+                case GapKind.Chasm:
+                    rise = Mathf.Clamp(Random.Range(-2.5f, 2.5f), -height, MaxHeight - height);
+                    break;
+            }
+
+            float width = Mathf.Max(18f, zone.Width1);
+            float chasm = Random.Range(24f, 34f);
+            var gap = new Piece
+            {
+                S0 = zone.End,
+                Entry = exit,
+                EntryYaw = exitYaw,
+                Width0 = width,
+                Width1 = width,
+                Height0 = height,
+                Height1 = height + rise,
+                Location = next,
+                Gap = kind,
+                ChasmWidth = chasm,
+                Length = GapBuilder.TotalLength(kind, rise, chasm),
+            };
+            pieces.Add(gap);
+
+            GameObject root = NewRoot(gap, "Gap " + pieces.Count + " (" + kind + ")");
+            root.transform.SetPositionAndRotation(exit, Quaternion.Euler(0f, exitYaw, 0f));
+            GapBuilder.Build(root.transform, next, kind, width, rise, chasm, height);
         }
 
         private void AddConnector(Piece zone, Vector3 exit, float exitYaw)
@@ -274,34 +349,56 @@ namespace Skaters
             float w = zone.Width0;
             float L = zone.Length;
 
-            Shapes.Solid(PrimitiveType.Cube, "Floor", root.transform,
-                new Vector3(0f, -0.5f, L / 2f), new Vector3(w + 2f, 1f, L + 0.4f), loc.GroundColor, SurfaceKind.Ground);
-            Underpin(root.transform, w + 2f, L, zone.Height0, loc);
-
-            foreach (float side in new[] { -1f, 1f })
-            {
-                Shapes.Solid(PrimitiveType.Cube, "Wall", root.transform,
-                    new Vector3(side * (w / 2f + 0.5f), WallHeight / 2f, L / 2f), new Vector3(1f, WallHeight, L + 0.4f), loc.WallColor, SurfaceKind.Wall);
-            }
-
-            ZoneBuilder.SpawnDecor(root.transform, loc, w, 0f, L);
+            BuildGround(root.transform, loc, w, 0f, L, 0f, zone.Height0, !isStart);
 
             if (isStart)
             {
-                Booster.Spawn(root.transform, new Vector3(0f, 0f, 22f), 0f, 3f, 5f, loc.BoosterColor);
+                StartRamp = ZoneBuilder.BuildMiniRamp(root.transform, 2f);
+                // Справа от рампа место для камеры заставки, поэтому окружение начинается дальше.
+                ZoneBuilder.SpawnDecor(root.transform, loc, w, 36f, L);
+                Booster.Spawn(root.transform, new Vector3(0f, 0f, 52f), 0f, 3f, 5f, loc.BoosterColor);
                 return;
             }
 
             ZoneBuilder.Build(root.transform, loc, w, L);
         }
 
-        /// <summary>Опора под приподнятой площадкой, чтобы она не висела в воздухе.</summary>
-        private static void Underpin(Transform root, float width, float length, float height, LocationPreset loc)
+        /// <summary>
+        /// Ровная площадка: пол, скала под ним до самой воды, стены и окружение по бокам.
+        /// y — высота пола в координатах root, baseHeight — высота самого root над нулём.
+        /// </summary>
+        public static void BuildGround(Transform root, LocationPreset loc, float width, float z, float length, float y, float baseHeight, bool decor)
         {
-            if (height <= 0.5f) return;
-            float depth = height + 2f;
-            Shapes.Create(PrimitiveType.Cube, "Pillar", root,
-                new Vector3(0f, -1f - depth / 2f, length / 2f), new Vector3(width, depth, length), loc.WallColor * 0.7f);
+            var holder = new GameObject("Ground").transform;
+            holder.SetParent(root, false);
+            holder.localPosition = new Vector3(0f, y, z);
+
+            Shapes.Solid(PrimitiveType.Cube, "Floor", holder,
+                new Vector3(0f, -0.5f, length / 2f), new Vector3(width + 2f, 1f, length + 0.2f), loc.GroundColor, SurfaceKind.Ground);
+            Cliff(holder, width, length / 2f, length, baseHeight + y, loc);
+            foreach (float side in new[] { -1f, 1f }) Wall(holder, loc, side, width, length / 2f, length + 0.2f);
+            if (decor) ZoneBuilder.SpawnDecor(holder, loc, width, 0f, length);
+        }
+
+        /// <summary>Скала под площадкой: шире самой дороги, на ней стоят деревья и дома. Высота height — над нулём.</summary>
+        private static void Cliff(Transform root, float width, float centerZ, float length, float height, LocationPreset loc)
+        {
+            float depth = height - ValleyY + 1f;
+            Shapes.Create(PrimitiveType.Cube, "Cliff", root,
+                new Vector3(0f, -0.15f - depth / 2f, centerZ), new Vector3(width + 24f, depth, length), loc.WallColor * 0.8f);
+        }
+
+        /// <summary>Стена по краю. Видимая часть может быть низкой, но коллайдер всегда высокий.</summary>
+        private static void Wall(Transform root, LocationPreset loc, float side, float width, float centerZ, float length)
+        {
+            const float solid = 3.5f;
+            float seen = Mathf.Max(0.2f, loc.VisibleWallHeight);
+            GameObject wall = Shapes.Solid(PrimitiveType.Cube, "Wall", root,
+                new Vector3(side * (width / 2f + 0.5f), seen / 2f, centerZ), new Vector3(1f, seen, length), loc.WallColor, SurfaceKind.Wall);
+            if (seen >= solid) return;
+            var box = wall.GetComponent<BoxCollider>();
+            box.size = new Vector3(1f, solid / seen, 1f);
+            box.center = new Vector3(0f, (solid - seen) / 2f / seen, 0f);
         }
 
         /// <summary>
@@ -333,24 +430,45 @@ namespace Skaters
                     new Vector3(0f, -0.5f, 0f), new Vector3(width + 2f, 1f, step + overlap), loc.GroundColor, SurfaceKind.Ground);
                 Shapes.Create(PrimitiveType.Cube, "Stripe", slab,
                     new Vector3(0f, 0.01f, 0f), new Vector3(0.2f, 0.02f, step * 0.5f), loc.AccentColor);
-                if (point.y > 0.5f)
-                {
-                    float depth = point.y + 2f;
-                    Shapes.Create(PrimitiveType.Cube, "Pillar", slab,
-                        new Vector3(0f, -1f - depth / 2f, 0f), new Vector3(width + 2f, depth, step + overlap), loc.WallColor * 0.7f);
-                }
-
-                foreach (float side in new[] { -1f, 1f })
-                {
-                    Shapes.Solid(PrimitiveType.Cube, "Wall", slab,
-                        new Vector3(side * (width / 2f + 0.5f), WallHeight / 2f, 0f), new Vector3(1f, WallHeight, step + overlap), loc.WallColor, SurfaceKind.Wall);
-                }
+                Cliff(slab, width, 0f, step + overlap, point.y, loc);
+                foreach (float side in new[] { -1f, 1f }) Wall(slab, loc, side, width, 0f, step + overlap);
 
                 if (i % 4 == 2)
                 {
                     ZoneBuilder.SpawnDecor(slab, loc, width, -step / 2f, step / 2f);
                 }
             }
+
+            if (c.Turn != 0f) BuildTurnBank(root.transform, c);
+        }
+
+        /// <summary>
+        /// Наклонная стенка снаружи поворота: одна гладкая поверхность, которая плавно вырастает из дороги
+        /// и плавно в неё возвращается. По ней поворачивают, не теряя скорости.
+        /// </summary>
+        private static void BuildTurnBank(Transform root, Piece c)
+        {
+            const float bankWidth = 5f;
+            const float bankHeight = 2.4f;
+            const int across = 7;
+            int along = Mathf.CeilToInt(c.Length / 1f);
+            float outer = -c.Turn;
+
+            var grid = new Vector3[along + 1, across + 1];
+            for (int i = 0; i <= along; i++)
+            {
+                float d = c.Length * i / along;
+                Vector3 center = PointAt(c, d, out float yaw);
+                Vector3 side = Right(yaw) * outer;
+                float half = WidthAt(c, d) / 2f;
+                float grow = Mathf.Sin(Mathf.PI * i / along);
+                for (int k = 0; k <= across; k++)
+                {
+                    float u = k / (float)across;
+                    grid[i, k] = center + side * (half - bankWidth * (1f - u)) + Vector3.up * (0.01f + bankHeight * grow * grow * u * u);
+                }
+            }
+            RampBuilder.Surface(root, "TurnBank", grid, c.Location.RampColor);
         }
     }
 }

@@ -4,7 +4,8 @@ namespace Skaters
 {
     public enum GameState
     {
-        Ready,
+        /// <summary>Заставка: скейтер идёт к краю рампы и запрыгивает на доску.</summary>
+        Intro,
         Playing,
         Crashing,
         GameOver,
@@ -19,6 +20,8 @@ namespace Skaters
         private const float RestartDelay = 0.8f;
         private const float CrashShowSeconds = 1.6f;
         private const float TrickMessageSeconds = 2f;
+        private const float HintSeconds = 7f;
+        private const float RestartSpeed = 8f;
         private const float LocationBannerSeconds = 2.5f;
         private const float EnvironmentBlendSpeed = 1.2f;
 
@@ -31,6 +34,10 @@ namespace Skaters
         private CameraFollow cameraFollow;
         private Camera cam;
         private Light sun;
+        private Backdrop backdrop;
+        private SkateAudio sound;
+        private IntroSequence intro;
+        private float hintsUntil;
 
         private float distance;
         private int trickScore;
@@ -53,7 +60,7 @@ namespace Skaters
             Application.targetFrameRate = 60;
             highScore = PlayerPrefs.GetInt(HighScoreKey, 0);
             SetUpEnvironment();
-            StartRun();
+            StartRun(true);
         }
 
         private void SetUpEnvironment()
@@ -67,7 +74,7 @@ namespace Skaters
             }
 
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.farClipPlane = 260f;
+            cam.farClipPlane = 500f;
             cam.fieldOfView = 65f;
             cameraFollow = cam.GetComponent<CameraFollow>();
             if (cameraFollow == null) cameraFollow = cam.gameObject.AddComponent<CameraFollow>();
@@ -81,6 +88,9 @@ namespace Skaters
                 sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
             }
 
+            backdrop = Backdrop.Create(transform);
+            sound = gameObject.AddComponent<SkateAudio>();
+
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
@@ -89,7 +99,8 @@ namespace Skaters
             Time.fixedDeltaTime = 1f / 100f;
         }
 
-        private void StartRun()
+        /// <summary>Новый заезд. Заставка идёт только при запуске игры, после падения едем сразу.</summary>
+        private void StartRun(bool withIntro)
         {
             if (board != null)
             {
@@ -104,9 +115,12 @@ namespace Skaters
                 new Color(0.85f, 0.3f, 0.2f), new Color(0.1f, 0.55f, 0.95f));
             board.Bailed = OnBail;
             board.Tricks.Banked = OnBanked;
+            board.Popped = sound.PlayPop;
+            board.Landed = OnLanded;
+            sound.Board = board;
 
             cameraFollow.Target = board.Body;
-            cameraFollow.SnapToTarget(Vector3.forward);
+            cameraFollow.Board = board;
 
             locationIndex = -1;
             distance = 0f;
@@ -115,8 +129,39 @@ namespace Skaters
             trickMessage = "";
             UpdateEnvironment(true);
 
-            State = GameState.Ready;
-            Time.timeScale = 0f;
+            Time.timeScale = 1f;
+            if (withIntro)
+            {
+                State = GameState.Intro;
+                cameraFollow.enabled = false;
+                intro = new IntroSequence(board, cam, level.StartRamp);
+            }
+            else
+            {
+                State = GameState.Playing;
+                board.StartRolling(RestartSpeed);
+                cameraFollow.SnapToTarget(Vector3.forward);
+            }
+        }
+
+        private void StepIntro()
+        {
+            if (input.AnyPress) intro.Skip();
+            else intro.Step(Mathf.Min(Time.deltaTime, 0.05f));
+            if (!intro.Finished) return;
+
+            intro = null;
+            State = GameState.Playing;
+            hintsUntil = Time.time + HintSeconds;
+            locationBannerUntil = 0f;
+            cameraFollow.EaseIn(Vector3.forward);
+            cameraFollow.enabled = true;
+        }
+
+        private void OnLanded(float impact)
+        {
+            sound.PlayLand(impact);
+            if (impact > 8f) cameraFollow.Shake((impact - 6f) / 14f);
         }
 
         private void Update()
@@ -125,18 +170,14 @@ namespace Skaters
 
             switch (State)
             {
-                case GameState.Ready:
-                    if (input.AnyPress)
-                    {
-                        State = GameState.Playing;
-                        Time.timeScale = 1f;
-                    }
+                case GameState.Intro:
+                    StepIntro();
                     break;
 
                 case GameState.Playing:
                     board.HandleInput(input);
                     level.Track(board.Body.position);
-                    distance = Mathf.Max(distance, level.Progress);
+                    distance = Mathf.Max(distance, level.Progress - level.StartDistance);
                     UpdateEnvironment(false);
                     break;
 
@@ -145,7 +186,7 @@ namespace Skaters
                     break;
 
                 case GameState.GameOver:
-                    if (input.AnyPress && Time.time - crashTime > CrashShowSeconds + RestartDelay) StartRun();
+                    if (input.AnyPress && Time.time - crashTime > CrashShowSeconds + RestartDelay) StartRun(false);
                     break;
             }
         }
@@ -174,6 +215,7 @@ namespace Skaters
             RenderSettings.ambientLight = Color.Lerp(RenderSettings.ambientLight, location.SkyColor * 0.6f, k);
             sun.color = Color.Lerp(sun.color, location.SunColor, k);
             sun.intensity = Mathf.Lerp(sun.intensity, location.SunIntensity, k);
+            backdrop.Follow(board.Body.position, location, k);
         }
 
         private void OnBanked(string label, int points)
@@ -188,6 +230,7 @@ namespace Skaters
             State = GameState.Crashing;
             crashReason = reason;
             crashTime = Time.time;
+            sound.PlayCrash();
             cameraFollow.Target = board.Rider.Body;
 
             if (Score > highScore)
@@ -232,15 +275,9 @@ namespace Skaters
 
             switch (State)
             {
-                case GameState.Ready:
+                case GameState.Intro:
                     GUI.Label(center, "SKATERS", bigStyle);
-                    GUI.Label(below,
-                        "Нажмите любую клавишу или коснитесь экрана\n\n" +
-                        "На земле: A/D — руль, W — толкаться, S — присесть, Пробел — ollie\n" +
-                        "J — мэнуал, K — лечь на доску, L — пауэрслайд (держать)\n" +
-                        "В воздухе: A/D — вращение, W/S — сальто, J/K/L — трюки, направление + J/K/L — другой трюк\n" +
-                        "Перила: запрыгнуть сверху; J/K/L — вид грайнда, Пробел — спрыгнуть",
-                        smallStyle);
+                    GUI.Label(new Rect(0f, Screen.height - unit * 2.2f, Screen.width, unit * 2f), "Любая кнопка — пропустить", smallStyle);
                     break;
 
                 case GameState.Playing:
@@ -252,7 +289,9 @@ namespace Skaters
                     {
                         GUI.Label(center, trickMessage, bigStyle);
                     }
-                    DrawLiveTricks(unit);
+                    if (Time.time < hintsUntil && !input.TouchAvailable) GUI.Label(below, Hints, smallStyle);
+                    else DrawLiveTricks(unit);
+                    DrawJumpHint(unit);
                     break;
 
                 case GameState.Crashing:
@@ -266,6 +305,28 @@ namespace Skaters
             }
 
             if (input.TouchAvailable && State == GameState.Playing) DrawTouchControls();
+        }
+
+        private const string Hints =
+            "На земле: A/D — руль, W — толкаться, S — присесть, Пробел — ollie\n" +
+            "J — мэнуал, K — лечь на доску, L — пауэрслайд (держать)\n" +
+            "В воздухе: A/D — вращение, W/S — сальто, J/K/L — трюки\n" +
+            "В большом прыжке держите K или L: доска в руке. Отпустите до земли!";
+
+        /// <summary>Перед пропастью и большим взлётом показывает, хватает ли разгона.</summary>
+        private void DrawJumpHint(int unit)
+        {
+            if (board == null || board.Current != SkateboardController.State.Grounded) return;
+            foreach (LaunchZone zone in LaunchZone.All)
+            {
+                if (zone.ApproachSpeed <= 0f) continue;
+                float ahead = zone.DistanceAhead(board.Body.position);
+                if (ahead < 0f || ahead > 45f) continue;
+                bool enough = board.Speed >= zone.ApproachSpeed;
+                GUI.Label(new Rect(0f, Screen.height * 0.36f, Screen.width, unit * 1.6f),
+                    enough ? "Большой прыжок: скорости хватает" : "Большой прыжок: разгоняйтесь!", smallStyle);
+                return;
+            }
         }
 
         private void DrawLiveTricks(int unit)

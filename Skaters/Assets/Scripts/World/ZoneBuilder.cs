@@ -31,6 +31,7 @@ namespace Skaters
             ContainerRamp,
             Container,
             PipeRail,
+            CurvedRail,
         }
 
         /// <summary>Вес каждого объекта для планировки: чем больше, тем чаще.</summary>
@@ -56,6 +57,11 @@ namespace Skaters
                 (Feature.Booster, 2.5f), (Feature.SignLow, 2f), (Feature.Rail, 2f), (Feature.Kicker, 1.5f),
                 (Feature.SignHigh, 1f), (Feature.Ledge, 1f), (Feature.Empty, 0.8f),
             },
+            [ZoneLayout.Mountain] = new[]
+            {
+                (Feature.CurvedRail, 2.5f), (Feature.Kicker, 2f), (Feature.Spine, 1.5f), (Feature.Ledge, 1f),
+                (Feature.Funbox, 1f), (Feature.Booster, 1f), (Feature.Empty, 1f),
+            },
         };
 
         private static bool IsBlocking(Feature f) => f == Feature.Planter || f == Feature.Container;
@@ -76,7 +82,12 @@ namespace Skaters
             while (z < length - 10f)
             {
                 float depth;
-                if (Random.value < loc.TerraceChance && length - z > 24f)
+                bool bowls = loc.Layout == ZoneLayout.Mountain || loc.Layout == ZoneLayout.Skatepark;
+                if (bowls && Random.value < 0.35f && length - z > BowlLength + 8f)
+                {
+                    depth = BuildBowl(root, loc, usableWidth, z);
+                }
+                else if (Random.value < loc.TerraceChance && length - z > 24f)
                 {
                     depth = BuildTerrace(root, loc, usableWidth, z);
                 }
@@ -151,6 +162,23 @@ namespace Skaters
                     return len;
                 }
 
+                case Feature.CurvedRail:
+                {
+                    // Дуга: начинается вдоль пути и плавно уводит вбок.
+                    float len = Mathf.Min(Random.Range(9f, 14f), room);
+                    float h = Random.Range(0.45f, 0.6f);
+                    float bend = Mathf.Min(col * 0.3f, 2f) * (Random.value < 0.5f ? -1f : 1f);
+                    const int parts = 9;
+                    var points = new Vector3[parts + 1];
+                    for (int i = 0; i <= parts; i++)
+                    {
+                        float t = i / (float)parts;
+                        points[i] = new Vector3(x - bend / 2f + bend * Mathf.SmoothStep(0f, 1f, t), h, z + len * t);
+                    }
+                    GrindRail.SpawnRail(root, points, loc.RailColor, h);
+                    return len;
+                }
+
                 case Feature.PipeRail:
                 {
                     float len = Mathf.Min(Random.Range(8f, 14f), room);
@@ -219,6 +247,123 @@ namespace Skaters
         }
 
         // ---------- Объекты ----------
+
+        private const float BowlRadius = 4f;
+        private const float BowlAngle = 60f;
+        private const float BowlFlat = 9f;
+        private const float BowlDeck = 2f;
+        private static readonly Vector3 BowlLip = RampBuilder.Lip(BowlRadius, BowlAngle);
+        private static float BowlBank => BowlLip.y / 0.25f;
+        /// <summary>Чаша целиком: заезд, площадка, скат вниз, дно, скат вверх, площадка и место посадки.</summary>
+        private static float BowlLength => BowlBank + BowlDeck * 2f + BowlLip.z * 2f + BowlFlat + 9f;
+
+        /// <summary>
+        /// Чаша: въезд с одного края, вылет с другого. По бокам дна тоже скаты, сбоку от чаши остаётся объезд.
+        /// </summary>
+        private static float BuildBowl(Transform root, LocationPreset loc, float width, float z)
+        {
+            float w = Mathf.Min(width * 0.6f, 14f);
+            float x = (width - w) / 2f * (Random.value < 0.5f ? -1f : 1f);
+            Color coping = new Color(0.8f, 0.8f, 0.85f);
+            Color concrete = loc.GroundColor * 0.85f;
+            float h = BowlLip.y;
+
+            Shapes.SolidSlope("BowlBank", root, x, w, z, BowlBank, 0f, h, loc.RampColor);
+            float bottom = z + BowlBank + BowlDeck + BowlLip.z;
+            RampBuilder.Transition(root, new Vector3(x, 0f, bottom), 180f, w, BowlRadius, BowlAngle, BowlDeck, concrete, coping);
+            float rise = bottom + BowlFlat;
+            RampBuilder.Transition(root, new Vector3(x, 0f, rise), 0f, w, BowlRadius, BowlAngle, BowlDeck, concrete, coping);
+
+            // Боковые скаты дна.
+            foreach (float side in new[] { -1f, 1f })
+            {
+                RampBuilder.Transition(root, new Vector3(x + side * (w / 2f - BowlLip.z), 0f, bottom + BowlFlat / 2f), side * 90f,
+                    BowlFlat, BowlRadius, BowlAngle, 0.4f, concrete, coping);
+            }
+
+            // Вылет через дальнюю площадку на землю за чашей.
+            LaunchZone.Spawn(root, new Vector3(x, h, rise + BowlLip.z), w, BowlDeck + 5f, -h, 3.4f, 1.5f, w / 2f);
+            return BowlLength;
+        }
+
+        private const float MiniRampRadius = 4f;
+        private const float MiniRampAngle = 65f;
+        private const float MiniRampFlat = 7f;
+        private const float MiniRampDeck = 2.6f;
+        private const float MiniRampWidth = 10f;
+
+        /// <summary>
+        /// Деревянный мини-рамп для заставки: два ската друг напротив друга, ровное дно между ними,
+        /// наверху площадки с перилами. Ближняя площадка начинается в точке z.
+        /// </summary>
+        public static MiniRamp BuildMiniRamp(Transform root, float z)
+        {
+            var wood = new Color(0.84f, 0.68f, 0.42f);
+            var concrete = new Color(0.52f, 0.49f, 0.44f);
+            var steel = new Color(0.3f, 0.33f, 0.36f);
+            Vector3 lip = RampBuilder.Lip(MiniRampRadius, MiniRampAngle);
+
+            float bottom = z + MiniRampDeck + lip.z;
+            float rise = bottom + MiniRampFlat;
+            RampBuilder.Transition(root, new Vector3(0f, 0f, bottom), 180f, MiniRampWidth, MiniRampRadius, MiniRampAngle, MiniRampDeck, wood, steel);
+            RampBuilder.Transition(root, new Vector3(0f, 0f, rise), 0f, MiniRampWidth, MiniRampRadius, MiniRampAngle, MiniRampDeck, wood, steel);
+            Shapes.Create(PrimitiveType.Cube, "Flat", root, new Vector3(0f, 0.005f, (bottom + rise) / 2f), new Vector3(MiniRampWidth, 0.03f, MiniRampFlat), wood);
+            for (int i = -1; i <= 1; i++)
+            {
+                Shapes.Create(PrimitiveType.Cube, "Seam", root, new Vector3(i * 2.5f, 0.022f, (bottom + rise) / 2f), new Vector3(0.03f, 0.01f, MiniRampFlat), wood * 0.75f);
+            }
+
+            float farLip = rise + lip.z;
+            foreach (bool far in new[] { false, true })
+            {
+                float back = far ? farLip + MiniRampDeck : z;
+                float edge = far ? farLip : z + MiniRampDeck;
+                float middle = (back + edge) / 2f;
+
+                // Серые боковины площадок.
+                foreach (float side in new[] { -1f, 1f })
+                {
+                    Shapes.Create(PrimitiveType.Cube, "Side", root, new Vector3(side * (MiniRampWidth / 2f + 0.03f), lip.y / 2f - 0.02f, middle),
+                        new Vector3(0.08f, lip.y, MiniRampDeck), concrete);
+                    Fence(root, new Vector3(side * MiniRampWidth / 2f, lip.y, back), new Vector3(side * MiniRampWidth / 2f, lip.y, edge), steel);
+                }
+                Fence(root, new Vector3(-MiniRampWidth / 2f, lip.y, back), new Vector3(MiniRampWidth / 2f, lip.y, back), steel);
+            }
+
+            // С дальнего ската вылетают через его площадку и перила на дорогу.
+            LaunchZone.Spawn(root, new Vector3(0f, lip.y, farLip), MiniRampWidth, MiniRampDeck + 7f, -lip.y, 5f, 1f, 6f);
+
+            return new MiniRamp
+            {
+                DeckStart = z,
+                LipZ = z + MiniRampDeck,
+                Height = lip.y,
+                BottomZ = bottom,
+                Radius = MiniRampRadius,
+                Angle = MiniRampAngle,
+                EndZ = farLip + MiniRampDeck,
+            };
+        }
+
+        /// <summary>Размеры мини-рампа вдоль z — по ним ходит и съезжает скейтер в заставке.</summary>
+        public struct MiniRamp
+        {
+            public float DeckStart, LipZ, Height, BottomZ, Radius, Angle, EndZ;
+        }
+
+        /// <summary>Перила-ограждение с частыми стойками. Только картинка.</summary>
+        private static void Fence(Transform root, Vector3 from, Vector3 to, Color color)
+        {
+            const float height = 0.95f;
+            GrindRail.Tube(root, from + Vector3.up * height, to + Vector3.up * height, 0.09f, color, false, 0f);
+            GrindRail.Tube(root, from + Vector3.up * 0.12f, to + Vector3.up * 0.12f, 0.06f, color, false, 0f);
+            int posts = Mathf.Max(2, Mathf.RoundToInt(Vector3.Distance(from, to) / 0.45f));
+            for (int i = 0; i <= posts; i++)
+            {
+                Vector3 p = Vector3.Lerp(from, to, i / (float)posts);
+                Shapes.Create(PrimitiveType.Cube, "FencePost", root, p + Vector3.up * height / 2f, new Vector3(0.05f, height, 0.05f), color);
+            }
+        }
 
         /// <summary>Бортик (скамейка): на него запрыгивают и грайндят по обеим верхним кромкам.</summary>
         private static void BuildLedge(Transform root, LocationPreset loc, float x, float z, float length, float height, float depth)
@@ -445,6 +590,28 @@ namespace Skaters
                         var crane = new Color(0.95f, 0.75f, 0.1f);
                         Shapes.Create(PrimitiveType.Cube, "CraneMast", parent, new Vector3(0f, 8f, 0f), new Vector3(0.6f, 16f, 0.6f), crane);
                         Shapes.Create(PrimitiveType.Cube, "CraneArm", parent, new Vector3(-side * 4f, 15.5f, 0f), new Vector3(10f, 0.5f, 0.5f), crane);
+                    }
+                    break;
+                }
+
+                case DecorStyle.Pines:
+                {
+                    if (Random.value < 0.25f)
+                    {
+                        float size = Random.Range(1.5f, 3.5f);
+                        var rock = Shapes.Create(PrimitiveType.Cube, "Rock", parent, new Vector3(0f, size * 0.25f, 0f),
+                            new Vector3(size, size * 0.8f, size * 1.2f), new Color(0.45f, 0.45f, 0.42f));
+                        rock.transform.localRotation = Quaternion.Euler(Random.Range(-20f, 20f), Random.Range(0f, 90f), Random.Range(-20f, 20f));
+                        break;
+                    }
+
+                    float tall = Random.Range(6f, 11f);
+                    float wide = tall * 0.45f;
+                    Shapes.Create(PrimitiveType.Cylinder, "Trunk", parent, new Vector3(0f, tall * 0.1f, 0f), new Vector3(0.4f, tall * 0.1f, 0.4f), new Color(0.35f, 0.25f, 0.17f));
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float k = 1f - i * 0.26f;
+                        Shapes.CreateCone("Needles", parent, new Vector3(0f, tall * (0.16f + 0.24f * i), 0f), new Vector3(wide * k, tall * 0.4f, wide * k), color);
                     }
                     break;
                 }
